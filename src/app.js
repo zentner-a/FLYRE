@@ -52,9 +52,11 @@ const state = {
   sizeQueue: [],
   sizeActive: 0,
   elevated: false,
+  search: { query: "", active: false, results: [], generation: 0 },
 };
 
 let pointerDrag = null;
+let searchTimer = null;
 
 const el = {
   sidebar: document.getElementById("sidebar"),
@@ -76,6 +78,12 @@ const el = {
   statusAdmin: document.getElementById("statusAdmin"),
   menu: document.getElementById("menu"),
   overlay: document.getElementById("overlay"),
+  dropOverlay: document.getElementById("dropOverlay"),
+  dropOverlayLabel: document.getElementById("dropOverlayLabel"),
+  progress: document.getElementById("progress"),
+  progressFill: document.getElementById("progressFill"),
+  progressText: document.getElementById("progressText"),
+  btnCancelCopy: document.getElementById("btnCancelCopy"),
   dialogTitle: document.getElementById("dialogTitle"),
   dialogText: document.getElementById("dialogText"),
   dialogOk: document.getElementById("dialogOk"),
@@ -215,6 +223,7 @@ function updateSizeCell(path) {
 }
 
 function visibleEntries() {
+  if (state.search.active) return state.search.results;
   let items = state.entries;
   if (state.filter) {
     const q = state.filter.toLowerCase();
@@ -300,6 +309,7 @@ function buildRow(entry) {
   const row = document.createElement("div");
   row.className = "row";
   row.dataset.path = entry.path;
+  row.title = entry.path;
   if (state.selected.has(entry.path)) row.classList.add("selected");
   if (state.clipboard && state.clipboard.mode === "cut" && state.clipboard.paths.includes(entry.path)) {
     row.classList.add("cut");
@@ -417,7 +427,7 @@ function renderList() {
     el.list.appendChild(frag);
   }
 
-  scheduleFolderSizes(items);
+  scheduleFolderSizes(state.search.active ? [] : items);
   renderSortHead();
   updateStatus();
 }
@@ -449,7 +459,11 @@ function renderSortHead() {
 
 function updateStatus() {
   const items = visibleEntries();
-  el.statusCount.textContent = `${items.length} объектов`;
+  if (state.search.active) {
+    el.statusCount.textContent = `найдено ${items.length} · поиск по подпапкам`;
+  } else {
+    el.statusCount.textContent = `${items.length} объектов`;
+  }
   const selected = [...state.selected].map(entryByPath).filter(Boolean);
   if (selected.length) {
     const total = selected.reduce((sum, e) => sum + (e.is_dir ? 0 : e.size), 0);
@@ -476,6 +490,9 @@ async function navigate(path, opts = {}) {
     state.selected = new Set();
     state.lastIndex = -1;
     state.filter = "";
+    state.search.active = false;
+    state.search.results = [];
+    state.search.generation++;
     el.searchInput.value = "";
     el.pathInput.value = listing.path;
 
@@ -616,39 +633,161 @@ function copySelection(cut) {
   const items = [...state.selected];
   if (!items.length) return;
   state.clipboard = { mode: cut ? "cut" : "copy", paths: items };
+  invoke("clipboard_write_files", { paths: items, cut }).catch((e) =>
+    toast(String(e && e.message ? e.message : e))
+  );
   applySelection();
 }
 
-async function paste() {
-  if (!state.clipboard || !state.clipboard.paths.length) return;
-  try {
-    const count = await invoke("copy_paths", {
-      paths: state.clipboard.paths,
-      dest: state.path,
-      cut: state.clipboard.mode === "cut",
-    });
-    if (state.clipboard.mode === "cut") state.clipboard = null;
-    await refresh();
-    toast(`Готово: ${count} эл.`);
-  } catch (e) {
-    toast(String(e));
+const opQueue = [];
+let opRunning = false;
+
+function showProgress(label) {
+  el.progress.classList.remove("hidden");
+  el.progressText.textContent = label;
+  el.progressFill.style.width = "0%";
+}
+
+function setProgress(done, total) {
+  const percent = total > 0 ? Math.min(100, (done / total) * 100) : 0;
+  el.progressFill.style.width = `${percent}%`;
+  el.progressText.textContent = `${formatSize(done)} из ${formatSize(total)}`;
+}
+
+function hideProgress() {
+  el.progress.classList.add("hidden");
+  el.progressFill.style.width = "0%";
+}
+
+function enqueueOperation(label, task) {
+  opQueue.push({ label, task });
+  runOperationQueue();
+}
+
+async function runOperationQueue() {
+  if (opRunning) return;
+  opRunning = true;
+  while (opQueue.length) {
+    const job = opQueue.shift();
+    const timer = setTimeout(() => showProgress(job.label), 250);
+    try {
+      await job.task();
+    } catch (e) {
+      toast(String(e && e.message ? e.message : e));
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  opRunning = false;
+  hideProgress();
+}
+
+async function paste() {
+  let paths = [];
+  let cut = false;
+  try {
+    const clip = await invoke("clipboard_read_files");
+    if (clip && Array.isArray(clip.paths) && clip.paths.length) {
+      paths = clip.paths;
+      cut = !!clip.cut;
+    }
+  } catch (e) {
+    // буфер обмена недоступен — используем внутренний
+  }
+  if (!paths.length && state.clipboard) {
+    paths = state.clipboard.paths;
+    cut = state.clipboard.mode === "cut";
+  }
+  if (!paths.length) {
+    toast("Буфер обмена пуст");
+    return;
+  }
+  const dest = state.path;
+  enqueueOperation(cut ? "Перемещение" : "Копирование", async () => {
+    const count = await invoke("copy_paths", { paths, dest, cut });
+    if (cut) state.clipboard = null;
+    await refresh();
+    toast(`${cut ? "Перемещено" : "Скопировано"}: ${count} эл.`);
+  });
 }
 
 async function transferPaths(paths, dest, move) {
   if (!paths || !paths.length || !dest) return;
-  try {
+  enqueueOperation(move ? "Перемещение" : "Копирование", async () => {
     const count = await invoke("copy_paths", { paths, dest, cut: !!move });
     await refresh();
     toast(`${move ? "Перемещено" : "Скопировано"}: ${count} эл.`);
-  } catch (e) {
-    toast(String(e && e.message ? e.message : e));
-  }
+  });
 }
 
 function clearDropHints() {
   el.list.querySelectorAll(".drop-target").forEach((r) => r.classList.remove("drop-target"));
+  el.list.querySelectorAll(".dragging").forEach((r) => r.classList.remove("dragging"));
   document.body.classList.remove("dragging-over");
+}
+
+let dragGhost = null;
+
+function ghostBadge(entry) {
+  const badge = document.createElement("div");
+  if (!entry) {
+    badge.className = "ficon";
+    return badge;
+  }
+  if (entry.is_dir) {
+    badge.className = "ficon dir";
+    badge.innerHTML =
+      '<svg width="19" height="19" viewBox="0 0 24 24"><path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h3.3c.6 0 1.2.25 1.6.7L11.4 7H19a2 2 0 0 1 2 2v1H3z" fill="#5b8dff"/><path d="M3 9.4h18v7.4a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 16.8z" fill="#8ab0ff"/></svg>';
+  } else {
+    const cat = category(entry.ext);
+    badge.className = `ficon ${cat ? "t-" + cat : "t-file"}`;
+    badge.textContent = entry.ext ? entry.ext.slice(0, 3).toUpperCase() : "";
+  }
+  return badge;
+}
+
+function createDragGhost(paths) {
+  if (dragGhost) return;
+  const items = paths.map(entryByPath).filter(Boolean);
+  const ghost = document.createElement("div");
+  ghost.className = "drag-ghost";
+  ghost.appendChild(ghostBadge(items[0]));
+
+  const text = document.createElement("div");
+  text.className = "ghost-text";
+  const name = document.createElement("span");
+  name.className = "ghost-name";
+  name.textContent = items.length > 1 ? `${items.length} объектов` : items[0] ? items[0].name : "Перетаскивание";
+  const hint = document.createElement("span");
+  hint.className = "ghost-hint";
+  hint.textContent = "Shift — переместить";
+  text.append(name, hint);
+  ghost.appendChild(text);
+
+  document.body.appendChild(ghost);
+  dragGhost = ghost;
+
+  el.list.querySelectorAll(".row").forEach((row) => {
+    if (state.selected.has(row.dataset.path)) row.classList.add("dragging");
+  });
+}
+
+function moveDragGhost(x, y) {
+  if (!dragGhost) return;
+  dragGhost.style.left = `${x + 14}px`;
+  dragGhost.style.top = `${y + 10}px`;
+}
+
+function endDragGhost(animate) {
+  const ghost = dragGhost;
+  dragGhost = null;
+  if (!ghost) return;
+  if (!animate) {
+    ghost.remove();
+    return;
+  }
+  ghost.classList.add("leaving");
+  setTimeout(() => ghost.remove(), 220);
 }
 
 function rowAtPoint(x, y) {
@@ -660,23 +799,48 @@ function rowAtPoint(x, y) {
   return null;
 }
 
+function showDropOverlay(label) {
+  const rect = el.list.getBoundingClientRect();
+  el.dropOverlay.style.left = `${rect.left}px`;
+  el.dropOverlay.style.top = `${rect.top}px`;
+  el.dropOverlay.style.width = `${rect.width}px`;
+  el.dropOverlay.style.height = `${rect.height}px`;
+  el.dropOverlayLabel.textContent = label;
+  el.dropOverlay.classList.remove("hidden");
+}
+
+function hideDropOverlay() {
+  el.dropOverlay.classList.add("hidden");
+}
+
 async function initNativeDragDrop() {
   const api = window.__TAURI__ && window.__TAURI__.event;
   if (!api || !api.listen) return;
 
-  await api.listen("flyre://drag-enter", () => document.body.classList.add("dragging-over"));
-  await api.listen("flyre://drag-leave", () => clearDropHints());
+  await api.listen("flyre://drag-enter", () => {
+    document.body.classList.add("dragging-over");
+    showDropOverlay(`Отпустите, чтобы скопировать в «${basename(state.path)}»`);
+  });
+  await api.listen("flyre://drag-leave", () => {
+    clearDropHints();
+    hideDropOverlay();
+  });
   await api.listen("flyre://drag-over", (event) => {
     const [px, py] = event.payload || [];
     const dpr = window.devicePixelRatio || 1;
     const row = rowAtPoint(px / dpr, py / dpr);
     el.list.querySelectorAll(".drop-target").forEach((r) => r.classList.remove("drop-target"));
-    if (!row) return;
-    const target = entryByPath(row.dataset.path);
-    if (target && target.is_dir) row.classList.add("drop-target");
+    const target = row ? entryByPath(row.dataset.path) : null;
+    if (target && target.is_dir) {
+      row.classList.add("drop-target");
+      el.dropOverlayLabel.textContent = `Отпустите, чтобы скопировать в «${target.name}»`;
+    } else {
+      el.dropOverlayLabel.textContent = `Отпустите, чтобы скопировать в «${basename(state.path)}»`;
+    }
   });
   await api.listen("flyre://drop", async (event) => {
     const [paths, px, py] = event.payload || [];
+    hideDropOverlay();
     clearDropHints();
     if (!Array.isArray(paths) || !paths.length) return;
     const dpr = window.devicePixelRatio || 1;
@@ -684,6 +848,10 @@ async function initNativeDragDrop() {
     const target = row ? entryByPath(row.dataset.path) : null;
     const dest =
       target && target.is_dir && !paths.includes(target.path) ? target.path : state.path;
+    if (target && target.is_dir) {
+      row.classList.add("drop-done");
+      setTimeout(() => row.classList.remove("drop-done"), 600);
+    }
     await transferPaths(paths, dest, false);
   });
 }
@@ -862,7 +1030,7 @@ function openContextMenu(x, y, entry) {
       menuSep(),
       menuItem("Копировать", "Ctrl+C", () => copySelection(false)),
       menuItem("Вырезать", "Ctrl+X", () => copySelection(true)),
-      menuItem("Вставить", "Ctrl+V", () => paste(), !state.clipboard),
+      menuItem("Вставить", "Ctrl+V", () => paste()),
       menuSep(),
       menuItem("Переименовать", "F2", () => renameSelected(), !single),
       menuItem("Удалить", "Del", () => deleteSelection()),
@@ -872,7 +1040,7 @@ function openContextMenu(x, y, entry) {
     );
   } else {
     el.menu.append(
-      menuItem("Вставить", "Ctrl+V", () => paste(), !state.clipboard),
+      menuItem("Вставить", "Ctrl+V", () => paste()),
       menuItem("Создать папку", "Ctrl+Shift+N", () => newFolder()),
       menuItem("Обновить", "F5", () => refresh()),
       menuSep(),
@@ -953,13 +1121,39 @@ el.pathInput.addEventListener("focus", () => el.pathInput.select());
 
 el.searchInput.addEventListener("input", () => {
   state.filter = el.searchInput.value.trim();
-  renderList();
+  clearTimeout(searchTimer);
+  const query = state.filter;
+  if (query.length < 2) {
+    state.search.active = false;
+    state.search.results = [];
+    state.search.generation++;
+    renderList();
+    return;
+  }
+  searchTimer = setTimeout(() => runSearch(query), 250);
 });
+
+async function runSearch(query) {
+  const generation = ++state.search.generation;
+  try {
+    const results = await invoke("search_dir", { root: state.path, query, limit: 500 });
+    if (generation !== state.search.generation) return;
+    state.search.query = query;
+    state.search.results = results;
+    state.search.active = true;
+    renderList();
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e));
+  }
+}
 
 el.searchInput.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     el.searchInput.value = "";
     state.filter = "";
+    state.search.active = false;
+    state.search.results = [];
+    state.search.generation++;
     el.searchInput.blur();
     renderList();
   }
@@ -1002,7 +1196,9 @@ document.addEventListener("mousemove", (e) => {
     if (distance < 6) return;
     pointerDrag.active = true;
     document.body.classList.add("dragging-over");
+    createDragGhost([...state.selected]);
   }
+  moveDragGhost(e.clientX, e.clientY);
   el.list.querySelectorAll(".drop-target").forEach((r) => r.classList.remove("drop-target"));
   const row = rowAtPoint(e.clientX, e.clientY);
   if (!row) return;
@@ -1017,12 +1213,15 @@ document.addEventListener("mouseup", async (e) => {
   const drag = pointerDrag;
   pointerDrag = null;
   if (!drag.active) return;
+  endDragGhost(true);
   clearDropHints();
   const paths = [...state.selected];
   if (!paths.length) return;
   const row = rowAtPoint(e.clientX, e.clientY);
   const target = row ? entryByPath(row.dataset.path) : null;
   if (!target || !target.is_dir || paths.includes(target.path)) return;
+  row.classList.add("drop-done");
+  setTimeout(() => row.classList.remove("drop-done"), 600);
   await transferPaths(paths, target.path, e.shiftKey);
 });
 
@@ -1046,6 +1245,12 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (!el.menu.classList.contains("hidden")) {
       closeMenu();
+      return;
+    }
+    if (pointerDrag && pointerDrag.active) {
+      pointerDrag = null;
+      endDragGhost(false);
+      clearDropHints();
       return;
     }
     if (typing) return;
@@ -1142,6 +1347,21 @@ async function init() {
     })
     .catch(() => {});
 
+  const eventApi = window.__TAURI__ && window.__TAURI__.event;
+  if (eventApi && eventApi.listen) {
+    eventApi
+      .listen("flyre://copy-progress", (event) => {
+        const [done, total] = event.payload || [];
+        setProgress(done || 0, total || 0);
+      })
+      .catch(() => {});
+  }
+
+  el.btnCancelCopy.addEventListener("click", () => {
+    invoke("cancel_copy").catch(() => {});
+    el.progressText.textContent = "Отмена…";
+  });
+
   initNativeDragDrop().catch((e) => toast("Перетаскивание из Проводника недоступно: " + e));
 
   try {
@@ -1160,6 +1380,11 @@ async function init() {
 }
 
 let focusRefreshTimer = null;
+window.addEventListener("resize", () => {
+  if (!el.dropOverlay.classList.contains("hidden")) {
+    showDropOverlay(el.dropOverlayLabel.textContent);
+  }
+});
 window.addEventListener("focus", () => {
   clearTimeout(focusRefreshTimer);
   focusRefreshTimer = setTimeout(() => {

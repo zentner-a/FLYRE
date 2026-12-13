@@ -6,6 +6,7 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
@@ -18,13 +19,14 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
 };
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::Shell::{
-    ShellExecuteW, SHFileOperationW, SHFILEOPSTRUCTW, FO_DELETE, FOF_ALLOWUNDO,
-    FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+    DragQueryFileW, ShellExecuteW, DROPFILES, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
+    FOF_NOERRORUI, FOF_SILENT, HDROP, SHFileOperationW, SHFILEOPSTRUCTW,
 };
 
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
@@ -127,29 +129,6 @@ fn join_unique(dir: &Path, name: &OsStr) -> PathBuf {
         }
     }
     dir.join(format!("{stem}-copy{ext}"))
-}
-
-fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
-    let meta = fs::symlink_metadata(src)?;
-    if meta.file_type().is_symlink() {
-        let target = fs::read_link(src)?;
-        let _ = fs::copy(&target, dst);
-        return Ok(());
-    }
-    if meta.is_dir() {
-        fs::create_dir_all(dst)?;
-        for item in fs::read_dir(src)? {
-            let item = item?;
-            let child_dst = dst.join(item.file_name());
-            copy_recursive(&item.path(), &child_dst)?;
-        }
-    } else {
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::copy(src, dst)?;
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -285,6 +264,107 @@ async fn folder_stat(path: String) -> Result<DirStat, String> {
     tauri::async_runtime::spawn_blocking(move || Ok(dir_stat(Path::new(&path))))
         .await
         .map_err(|e| e.to_string())?
+}
+
+fn entry_from(path: PathBuf, name: String, file_type: &fs::FileType) -> Option<Entry> {
+    let is_link = file_type.is_symlink();
+    let meta = fs::metadata(&path).ok();
+    let (is_dir, size, modified, attrs) = match meta {
+        Some(m) => (
+            m.is_dir(),
+            if m.is_file() { m.len() } else { 0 },
+            m.modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64),
+            m.file_attributes(),
+        ),
+        None => (file_type.is_dir(), 0, None, 0),
+    };
+    if is_link && !is_dir {
+        return None;
+    }
+    let ext = if is_dir {
+        String::new()
+    } else {
+        Path::new(&name)
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default()
+    };
+    Some(Entry {
+        name,
+        path: path.to_string_lossy().to_string(),
+        is_dir,
+        is_link,
+        size,
+        modified,
+        hidden: attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0,
+        ext,
+    })
+}
+
+#[tauri::command]
+async fn search_dir(root: String, query: String, limit: usize) -> Result<Vec<Entry>, String> {
+    tauri::async_runtime::spawn_blocking(move || Ok(search_tree(Path::new(&root), &query, limit)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn search_tree(root: &Path, query: &str, limit: usize) -> Vec<Entry> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let limit = limit.clamp(1, 2000);
+    let mut found: Vec<Entry> = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if found.len() >= limit {
+            break;
+        }
+        let read = match fs::read_dir(&dir) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        for item in read.flatten() {
+            if found.len() >= limit {
+                break;
+            }
+            let name = item.file_name().to_string_lossy().to_string();
+            if name.is_empty() || name.starts_with('.') {
+                continue;
+            }
+            let file_type = match item.file_type() {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            let full = item.path();
+            let is_hidden = fs::metadata(&full)
+                .map(|m| m.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0)
+                .unwrap_or(false);
+            if is_hidden {
+                continue;
+            }
+            if name.to_lowercase().contains(&needle) {
+                if let Some(entry) = entry_from(full.clone(), name, &file_type) {
+                    found.push(entry);
+                }
+            }
+            if file_type.is_dir() {
+                stack.push(full);
+            }
+        }
+    }
+    found.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    found
 }
 
 #[tauri::command]
@@ -522,9 +602,144 @@ async fn copy_text(text: String) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+const CF_HDROP: u32 = 15;
+
+#[derive(Serialize)]
+struct ClipboardFiles {
+    paths: Vec<String>,
+    cut: bool,
+}
+
+fn clipboard_lock() -> Result<(), String> {
+    for _ in 0..12 {
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    Err("Буфер обмена занят другой программой".into())
+}
+
+fn clipboard_write_files_sync(paths: &[String], cut: bool) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let header = std::mem::size_of::<DROPFILES>();
+    let mut wide: Vec<u16> = Vec::new();
+    for path in paths {
+        wide.extend(OsStr::new(path).encode_wide());
+        wide.push(0);
+    }
+    wide.push(0);
+    let total = header + wide.len() * 2;
+
+    clipboard_lock()?;
+    let result = unsafe {
+        EmptyClipboard();
+        let handle = GlobalAlloc(GMEM_MOVEABLE as u32, total);
+        if handle.is_null() {
+            Err("Не удалось выделить память под буфер обмена".to_string())
+        } else {
+            let base = GlobalLock(handle) as *mut u8;
+            if base.is_null() {
+                Err("Не удалось записать файлы в буфер обмена".to_string())
+            } else {
+                std::ptr::write_bytes(base, 0, total);
+                let drop = base as *mut DROPFILES;
+                (*drop).pFiles = header as u32;
+                (*drop).fWide = 1;
+                std::ptr::copy_nonoverlapping(
+                    wide.as_ptr() as *const u8,
+                    base.add(header),
+                    wide.len() * 2,
+                );
+                GlobalUnlock(handle);
+                if SetClipboardData(CF_HDROP, handle).is_null() {
+                    Err("Не удалось записать файлы в буфер обмена".to_string())
+                } else {
+                    let fmt = RegisterClipboardFormatW(wide_str("Preferred DropEffect").as_ptr());
+                    if fmt != 0 {
+                        let effect: u32 = if cut { 2 } else { 1 };
+                        let h2 = GlobalAlloc(GMEM_MOVEABLE as u32, 4);
+                        if !h2.is_null() {
+                            let p2 = GlobalLock(h2) as *mut u32;
+                            if !p2.is_null() {
+                                *p2 = effect;
+                                GlobalUnlock(h2);
+                                SetClipboardData(fmt, h2);
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+            }
+        }
+    };
+    unsafe { CloseClipboard() };
+    result
+}
+
+fn clipboard_read_files_sync() -> ClipboardFiles {
+    let mut result = ClipboardFiles {
+        paths: Vec::new(),
+        cut: false,
+    };
+    if clipboard_lock().is_err() {
+        return result;
+    }
+    unsafe {
+        let handle = GetClipboardData(CF_HDROP);
+        if !handle.is_null() {
+            let hdrop = handle as HDROP;
+            let count = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
+            for index in 0..count {
+                let len = DragQueryFileW(hdrop, index, std::ptr::null_mut(), 0);
+                if len == 0 {
+                    continue;
+                }
+                let mut buffer = vec![0u16; len as usize + 1];
+                let written =
+                    DragQueryFileW(hdrop, index, buffer.as_mut_ptr(), buffer.len() as u32);
+                if written > 0 {
+                    result.paths.push(String::from_utf16_lossy(
+                        &buffer[..written as usize],
+                    ));
+                }
+            }
+            let fmt = RegisterClipboardFormatW(wide_str("Preferred DropEffect").as_ptr());
+            if fmt != 0 {
+                let effect_handle = GetClipboardData(fmt);
+                if !effect_handle.is_null() {
+                    let ptr = GlobalLock(effect_handle) as *const u32;
+                    if !ptr.is_null() {
+                        let effect = *ptr;
+                        GlobalUnlock(effect_handle);
+                        result.cut = effect & 2 != 0;
+                    }
+                }
+            }
+        }
+        CloseClipboard();
+    }
+    result
+}
+
 #[tauri::command]
-async fn reveal_path(path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+async fn clipboard_write_files(paths: Vec<String>, cut: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || clipboard_write_files_sync(&paths, cut))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn clipboard_read_files() -> Result<ClipboardFiles, String> {
+    tauri::async_runtime::spawn_blocking(clipboard_read_files_sync)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn reveal_path(path: String) -> Result<(), String> {    tauri::async_runtime::spawn_blocking(move || {
         std::process::Command::new("explorer.exe")
             .arg(format!("/select,{path}"))
             .spawn()
@@ -535,14 +750,146 @@ async fn reveal_path(path: String) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-async fn copy_paths(paths: Vec<String>, dest: String, cut: bool) -> Result<usize, String> {
-    tauri::async_runtime::spawn_blocking(move || copy_items(&paths, &dest, cut))
-        .await
-        .map_err(|e| e.to_string())?
+static CANCEL_COPY: AtomicBool = AtomicBool::new(false);
+const COPY_CHUNK: usize = 256 * 1024;
+
+fn total_bytes(path: &Path) -> u64 {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(_) => return 0,
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    let mut total = 0u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let read = match fs::read_dir(&dir) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        for item in read.flatten() {
+            let file_type = match item.file_type() {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                stack.push(item.path());
+            } else if let Ok(m) = item.metadata() {
+                total += m.len();
+            }
+        }
+    }
+    total
 }
 
-fn copy_items(paths: &[String], dest: &str, cut: bool) -> Result<usize, String> {
+fn copy_file_streamed(
+    src: &Path,
+    dst: &Path,
+    on: &mut dyn FnMut(u64),
+    cancel: &dyn Fn() -> bool,
+) -> io::Result<()> {
+    use std::io::{Read, Write};
+    let mut input = fs::File::open(src)?;
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut output = fs::File::create(dst)?;
+    let mut buffer = vec![0u8; COPY_CHUNK];
+    loop {
+        if cancel() {
+            drop(output);
+            let _ = fs::remove_file(dst);
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        let read = input.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        output.write_all(&buffer[..read])?;
+        on(read as u64);
+    }
+    Ok(())
+}
+
+fn copy_recursive_progress(
+    src: &Path,
+    dst: &Path,
+    on: &mut dyn FnMut(u64),
+    cancel: &dyn Fn() -> bool,
+) -> io::Result<()> {
+    let meta = fs::symlink_metadata(src)?;
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(src)?;
+        let _ = fs::copy(&target, dst);
+        return Ok(());
+    }
+    if meta.is_dir() {
+        fs::create_dir_all(dst)?;
+        for item in fs::read_dir(src)? {
+            let item = item?;
+            let child_dst = dst.join(item.file_name());
+            copy_recursive_progress(&item.path(), &child_dst, on, cancel)?;
+        }
+    } else {
+        copy_file_streamed(src, dst, on, cancel)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn copy_paths(
+    app: tauri::AppHandle,
+    paths: Vec<String>,
+    dest: String,
+    cut: bool,
+) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        CANCEL_COPY.store(false, Ordering::SeqCst);
+        let total: u64 = paths.iter().map(|p| total_bytes(Path::new(p))).sum();
+        let mut done: u64 = 0;
+        let mut last_emit = std::time::Instant::now();
+        let progress_app = app.clone();
+        let cancel = || CANCEL_COPY.load(Ordering::SeqCst);
+        let mut on = |bytes: u64| {
+            done += bytes;
+            if last_emit.elapsed().as_millis() >= 120 {
+                last_emit = std::time::Instant::now();
+                let _ = progress_app.emit("flyre://copy-progress", (done, total));
+            }
+        };
+        let result = copy_items_progress(&paths, &dest, cut, &mut on, &cancel);
+        match result {
+            Ok(count) => {
+                let _ = app.emit("flyre://copy-progress", (total.max(done), total.max(done)));
+                Ok(count)
+            }
+            Err(e) if e == "Отменено" => Err(e),
+            Err(e) => Err(e),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn cancel_copy() {
+    CANCEL_COPY.store(true, Ordering::SeqCst);
+}
+
+fn copy_items_progress(
+    paths: &[String],
+    dest: &str,
+    cut: bool,
+    on: &mut dyn FnMut(u64),
+    cancel: &dyn Fn() -> bool,
+) -> Result<usize, String> {
     let dest_dir = PathBuf::from(trim_path(dest));
     if !dest_dir.is_dir() {
         return Err("Папка назначения недоступна".into());
@@ -566,7 +913,7 @@ fn copy_items(paths: &[String], dest: &str, cut: bool) -> Result<usize, String> 
         let target = join_unique(&dest_dir, &name);
         let result = if cut {
             fs::rename(&src, &target).or_else(|_| {
-                copy_recursive(&src, &target)?;
+                copy_recursive_progress(&src, &target, on, cancel)?;
                 if src.is_dir() {
                     fs::remove_dir_all(&src)
                 } else {
@@ -574,14 +921,22 @@ fn copy_items(paths: &[String], dest: &str, cut: bool) -> Result<usize, String> 
                 }
             })
         } else {
-            copy_recursive(&src, &target)
+            copy_recursive_progress(&src, &target, on, cancel)
         };
         match result {
             Ok(_) => done += 1,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                return Err("Отменено".into());
+            }
             Err(e) => return Err(format!("Ошибка при обработке «{}»: {e}", src.display())),
         }
     }
     Ok(done)
+}
+
+#[cfg(test)]
+fn copy_items(paths: &[String], dest: &str, cut: bool) -> Result<usize, String> {
+    copy_items_progress(paths, dest, cut, &mut |_| {}, &|| false)
 }
 
 #[tauri::command]
@@ -740,7 +1095,11 @@ fn main() {
             create_dir,
             dir_usage,
             folder_stat,
+            search_dir,
             copy_text,
+            clipboard_write_files,
+            clipboard_read_files,
+            cancel_copy,
             is_elevated,
             relaunch_as_admin
         ])
@@ -881,6 +1240,88 @@ mod tests {
 
         assert!(!file.exists());
         assert!(!folder.exists());
+    }
+
+    #[test]
+    fn searches_recursively() {
+        let dir = sandbox();
+        fs::create_dir_all(dir.join("deep").join("deeper")).unwrap();
+        fs::write(dir.join("deep").join("deeper").join("target-file.txt"), "x").unwrap();
+        fs::write(dir.join("other.txt"), "x").unwrap();
+
+        let found = search_tree(&dir, "target", 100);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].path.ends_with("target-file.txt"));
+        assert!(!found[0].is_dir);
+
+        let all = search_tree(&dir, "txt", 100);
+        assert_eq!(all.len(), 2);
+
+        assert!(search_tree(&dir, "   ", 100).is_empty());
+    }
+
+    #[test]
+    fn copy_reports_progress_bytes() {
+        let dir = sandbox();
+        let src_dir = dir.join("src");
+        let dst_dir = dir.join("dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let payload = vec![7u8; 300 * 1024];
+        fs::write(src_dir.join("big.bin"), &payload).unwrap();
+
+        let mut copied = 0u64;
+        let mut on = |bytes: u64| copied += bytes;
+        let count = copy_items_progress(
+            &[src_dir.join("big.bin").to_string_lossy().to_string()],
+            dst_dir.to_str().unwrap(),
+            false,
+            &mut on,
+            &|| false,
+        )
+        .unwrap();
+
+        assert_eq!(count, 1);
+        assert_eq!(copied, payload.len() as u64);
+        assert!(dst_dir.join("big.bin").exists());
+    }
+
+    #[test]
+    fn copy_can_be_cancelled() {
+        let dir = sandbox();
+        let src_dir = dir.join("src-cancel");
+        let dst_dir = dir.join("dst-cancel");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        fs::write(src_dir.join("big.bin"), vec![1u8; 2 * 1024 * 1024]).unwrap();
+
+        let err = copy_items_progress(
+            &[src_dir.join("big.bin").to_string_lossy().to_string()],
+            dst_dir.to_str().unwrap(),
+            false,
+            &mut |_| {},
+            &|| true,
+        )
+        .unwrap_err();
+        assert_eq!(err, "Отменено");
+        assert!(!dst_dir.join("big.bin").exists());
+    }
+
+    #[test]
+    fn clipboard_roundtrip() {
+        let dir = sandbox();
+        let file = dir.join("clip.txt");
+        fs::write(&file, "x").unwrap();
+        let path = file.to_string_lossy().to_string();
+
+        clipboard_write_files_sync(&[path.clone()], true).unwrap();
+        let read = clipboard_read_files_sync();
+        assert_eq!(read.paths, vec![path]);
+        assert!(read.cut);
+
+        clipboard_write_files_sync(&[file.to_string_lossy().to_string()], false).unwrap();
+        let read = clipboard_read_files_sync();
+        assert!(!read.cut);
     }
 
     #[test]

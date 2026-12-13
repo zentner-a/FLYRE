@@ -48,6 +48,12 @@
 
         <div class="list" id="list" tabindex="0"></div>
 
+        <div class="progress hidden" id="progress">
+          <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+          <span class="progress-text" id="progressText"></span>
+          <button class="btn ghost small" id="btnCancelCopy">Отмена</button>
+        </div>
+
         <div class="statusbar">
           <div class="status-left">
             <span id="statusCount">—</span>
@@ -59,6 +65,10 @@
           </div>
         </div>
       </main>
+    </div>
+
+    <div class="drop-overlay hidden" id="dropOverlay">
+      <div class="drop-overlay-label" id="dropOverlayLabel"></div>
     </div>
 
     <div class="menu hidden" id="menu"></div>
