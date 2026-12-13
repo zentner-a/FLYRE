@@ -1,6 +1,6 @@
 [package]
 name = "flyre"
-version = "0.1.0"
+version = "0.2.0"
 description = "Flyre - lightweight file manager"
 edition = "2021"
 
@@ -13,7 +13,11 @@ serde = { version = "1", features = ["derive"] }
 dirs = "5"
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_Security",
   "Win32_Storage_FileSystem",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_System_Threading",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }

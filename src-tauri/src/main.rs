@@ -9,9 +9,19 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
+use tauri::Emitter;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
 };
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::Shell::{
     ShellExecuteW, SHFileOperationW, SHFILEOPSTRUCTW, FO_DELETE, FOF_ALLOWUNDO,
     FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
@@ -37,6 +47,30 @@ struct Listing {
     path: String,
     parent: Option<String>,
     entries: Vec<Entry>,
+}
+
+#[derive(Serialize)]
+struct ListError {
+    code: String,
+    message: String,
+}
+
+impl ListError {
+    fn new(code: &str, message: String) -> Self {
+        Self {
+            code: code.to_string(),
+            message,
+        }
+    }
+}
+
+fn list_error_for(path: &str, err: &io::Error) -> ListError {
+    let code = match err.kind() {
+        io::ErrorKind::PermissionDenied => "denied",
+        io::ErrorKind::NotFound => "notfound",
+        _ => "other",
+    };
+    ListError::new(code, format!("Не удалось открыть «{path}»: {err}"))
 }
 
 #[derive(Serialize)]
@@ -119,14 +153,13 @@ fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 #[tauri::command]
-async fn list_dir(path: String, show_hidden: bool) -> Result<Listing, String> {
+async fn list_dir(path: String, show_hidden: bool) -> Result<Listing, ListError> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = trim_path(&path);
         let base = PathBuf::from(&path);
         let mut entries: Vec<Entry> = Vec::new();
 
-        let read = fs::read_dir(&base)
-            .map_err(|e| format!("Не удалось открыть «{path}»: {e}"))?;
+        let read = fs::read_dir(&base).map_err(|e| list_error_for(&path, &e))?;
 
         for item in read.flatten() {
             let name = item.file_name().to_string_lossy().to_string();
@@ -205,7 +238,53 @@ async fn list_dir(path: String, show_hidden: bool) -> Result<Listing, String> {
         })
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| ListError::new("other", e.to_string()))?
+}
+
+#[derive(Serialize)]
+struct DirStat {
+    size: u64,
+    files: u64,
+    dirs: u64,
+}
+
+fn dir_stat(path: &Path) -> DirStat {
+    let mut stat = DirStat {
+        size: 0,
+        files: 0,
+        dirs: 0,
+    };
+    let mut stack: Vec<PathBuf> = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let read = match fs::read_dir(&dir) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        for item in read.flatten() {
+            let file_type = match item.file_type() {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                stat.dirs += 1;
+                stack.push(item.path());
+            } else if let Ok(meta) = item.metadata() {
+                stat.size += meta.len();
+                stat.files += 1;
+            }
+        }
+    }
+    stat
+}
+
+#[tauri::command]
+async fn folder_stat(path: String) -> Result<DirStat, String> {
+    tauri::async_runtime::spawn_blocking(move || Ok(dir_stat(Path::new(&path))))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -323,21 +402,119 @@ fn quick_folders() -> Vec<QuickFolder> {
 
 #[tauri::command]
 async fn open_path(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || run_shell_verb(&path, "open"))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn run_shell_verb(path: &str, verb: &str) -> Result<(), String> {
+    let wpath = wide_str(path);
+    let wverb = wide_str(verb);
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            wverb.as_ptr(),
+            wpath.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if res as isize <= 32 {
+        return Err(format!("Не удалось выполнить действие «{verb}» для «{path}»"));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_with(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || run_shell_verb(&path, "openas"))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn show_properties(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || run_shell_verb(&path, "properties"))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn is_elevated_now() -> bool {
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut size = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elevation as *mut _ as *mut core::ffi::c_void,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        );
+        CloseHandle(token);
+        ok != 0 && elevation.TokenIsElevated != 0
+    }
+}
+
+#[tauri::command]
+fn is_elevated() -> bool {
+    is_elevated_now()
+}
+
+#[tauri::command]
+fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let wexe = wide(exe.as_os_str());
+    let wverb = wide_str("runas");
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            wverb.as_ptr(),
+            wexe.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if res as isize <= 32 {
+        return Err("Запуск от имени администратора отменён".into());
+    }
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+async fn copy_text(text: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let wpath = wide_str(&path);
-        let op = wide_str("open");
-        let res = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                op.as_ptr(),
-                wpath.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                1,
-            )
-        };
-        if res as isize <= 32 {
-            return Err(format!("Не удалось открыть «{path}»"));
+        let mut wide_text: Vec<u16> = text.encode_utf16().collect();
+        wide_text.push(0);
+        let bytes = wide_text.len() * std::mem::size_of::<u16>();
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return Err("Буфер обмена занят другой программой".into());
+            }
+            EmptyClipboard();
+            let handle = GlobalAlloc(GMEM_MOVEABLE as u32, bytes);
+            if handle.is_null() {
+                CloseClipboard();
+                return Err("Не удалось выделить память под буфер обмена".into());
+            }
+            let ptr = GlobalLock(handle) as *mut u16;
+            if ptr.is_null() {
+                CloseClipboard();
+                return Err("Не удалось записать в буфер обмена".into());
+            }
+            std::ptr::copy_nonoverlapping(wide_text.as_ptr(), ptr, wide_text.len());
+            GlobalUnlock(handle);
+            if SetClipboardData(13u32, handle).is_null() {
+                CloseClipboard();
+                return Err("Не удалось записать в буфер обмена".into());
+            }
+            CloseClipboard();
         }
         Ok(())
     })
@@ -529,17 +706,43 @@ async fn dir_usage(path: String) -> Result<(u64, u64), String> {
 
 fn main() {
     tauri::Builder::default()
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(drag) = event {
+                match drag {
+                    tauri::DragDropEvent::Enter { .. } => {
+                        let _ = window.emit("flyre://drag-enter", ());
+                    }
+                    tauri::DragDropEvent::Leave => {
+                        let _ = window.emit("flyre://drag-leave", ());
+                    }
+                    tauri::DragDropEvent::Drop { paths, position } => {
+                        let list: Vec<String> = paths
+                            .iter()
+                            .map(|p| p.to_string_lossy().to_string())
+                            .collect();
+                        let _ = window.emit("flyre://drop", (list, position.x, position.y));
+                    }
+                    _ => {}
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             list_dir,
             list_drives,
             quick_folders,
             open_path,
+            open_with,
+            show_properties,
             reveal_path,
             copy_paths,
             delete_paths,
             rename_path,
             create_dir,
-            dir_usage
+            dir_usage,
+            folder_stat,
+            copy_text,
+            is_elevated,
+            relaunch_as_admin
         ])
         .run(tauri::generate_context!())
         .expect("error while running Flyre");
@@ -647,6 +850,19 @@ mod tests {
         let blocker = dir.join("taken.txt");
         fs::write(&blocker, "").unwrap();
         assert!(rename_item(&new_path, "taken.txt").is_err());
+    }
+
+    #[test]
+    fn dir_stat_counts_files_and_dirs() {
+        let dir = sandbox();
+        fs::write(dir.join("a.txt"), "12345").unwrap();
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub").join("b.txt"), "12").unwrap();
+
+        let stat = dir_stat(&dir);
+        assert_eq!(stat.files, 2);
+        assert_eq!(stat.dirs, 1);
+        assert_eq!(stat.size, 7);
     }
 
     #[test]

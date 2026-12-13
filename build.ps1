@@ -7,6 +7,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$root = $PSScriptRoot
+if (-not $root) { $root = (Get-Location).Path }
 
 $mingw = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Directory -Filter "BrechtSanders.WinLibs*" |
     Select-Object -First 1
@@ -18,7 +20,7 @@ $env:PATH = "$($mingw.FullName)\mingw64\bin;$env:PATH"
 $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
 
 if ($Bundle) {
-    Push-Location ..
+    Push-Location $root
     try {
         npx tauri build --bundles nsis
         Write-Host "Installer: src-tauri\target\x86_64-pc-windows-gnu\release\bundle\nsis" -ForegroundColor Green
@@ -28,7 +30,7 @@ if ($Bundle) {
     return
 }
 
-Push-Location src-tauri
+Push-Location (Join-Path $root "src-tauri")
 try {
     if ($Profile -eq "release") {
         cargo +stable-x86_64-pc-windows-gnu build --release

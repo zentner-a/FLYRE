@@ -48,7 +48,13 @@ const state = {
   loading: false,
   lastClickPath: null,
   lastClickTime: 0,
+  sizes: new Map(),
+  sizeQueue: [],
+  sizeActive: 0,
+  elevated: false,
 };
+
+let pointerDrag = null;
 
 const el = {
   sidebar: document.getElementById("sidebar"),
@@ -67,6 +73,7 @@ const el = {
   statusCount: document.getElementById("statusCount"),
   statusSelection: document.getElementById("statusSelection"),
   statusDisk: document.getElementById("statusDisk"),
+  statusAdmin: document.getElementById("statusAdmin"),
   menu: document.getElementById("menu"),
   overlay: document.getElementById("overlay"),
   dialogTitle: document.getElementById("dialogTitle"),
@@ -144,6 +151,69 @@ function entryByPath(p) {
   return state.entries.find((e) => e.path === p);
 }
 
+function folderSize(path) {
+  const stat = state.sizes.get(path);
+  return stat && typeof stat.size === "number" ? stat.size : null;
+}
+
+const SIZE_CONCURRENCY = 3;
+const SIZE_MAX_PER_RENDER = 300;
+let sizeGeneration = 0;
+const sizeInFlight = new Set();
+
+function scheduleFolderSizes(items) {
+  const gen = sizeGeneration;
+  let queued = 0;
+  for (const entry of items) {
+    if (queued >= SIZE_MAX_PER_RENDER) break;
+    if (!entry.is_dir || entry.is_link) continue;
+    if (state.sizes.has(entry.path) || sizeInFlight.has(entry.path)) continue;
+    if (state.sizeQueue.some((job) => job.path === entry.path)) continue;
+    state.sizeQueue.push({ path: entry.path, gen });
+    queued++;
+  }
+  pumpSizeQueue();
+}
+
+function pumpSizeQueue() {
+  while (state.sizeActive < SIZE_CONCURRENCY && state.sizeQueue.length) {
+    const job = state.sizeQueue.shift();
+    if (state.sizes.has(job.path) || sizeInFlight.has(job.path)) continue;
+    state.sizeActive++;
+    sizeInFlight.add(job.path);
+    invoke("folder_stat", { path: job.path })
+      .then((stat) => {
+        if (job.gen === sizeGeneration) state.sizes.set(job.path, stat);
+      })
+      .catch(() => {
+        if (job.gen === sizeGeneration) state.sizes.set(job.path, null);
+      })
+      .finally(() => {
+        state.sizeActive--;
+        sizeInFlight.delete(job.path);
+        updateSizeCell(job.path);
+        pumpSizeQueue();
+      });
+  }
+}
+
+function updateSizeCell(path) {
+  const rows = el.list.querySelectorAll(".row");
+  for (const row of rows) {
+    if (row.dataset.path !== path) continue;
+    const cell = row.querySelector(".cell-size");
+    if (!cell) return;
+    const stat = state.sizes.get(path);
+    if (!stat) {
+      cell.textContent = "—";
+      return;
+    }
+    cell.textContent = formatSize(stat.size);
+    cell.title = `${stat.files} файлов, ${stat.dirs} папок`;
+    return;
+  }
+}
+
 function visibleEntries() {
   let items = state.entries;
   if (state.filter) {
@@ -154,7 +224,11 @@ function visibleEntries() {
   const dir = state.sortDir;
   return [...items].sort((a, b) => {
     if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
-    if (key === "size") return ((a.size - b.size) || 0) * dir;
+    if (key === "size") {
+      const sa = a.is_dir ? folderSize(a.path) ?? 0 : a.size;
+      const sb = b.is_dir ? folderSize(b.path) ?? 0 : b.size;
+      return (sa - sb || a.name.localeCompare(b.name, "ru")) * dir;
+    }
     if (key === "modified") return ((a.modified || 0) - (b.modified || 0)) * dir;
     if (key === "ext") {
       const ea = a.is_dir ? "" : a.ext;
@@ -255,8 +329,20 @@ function buildRow(entry) {
   }
 
   const sizeCell = document.createElement("div");
-  sizeCell.className = "cell cell-num";
-  sizeCell.textContent = entry.is_dir ? "—" : formatSize(entry.size);
+  sizeCell.className = "cell cell-num cell-size";
+  if (entry.is_dir) {
+    if (entry.is_link) {
+      sizeCell.textContent = "—";
+    } else if (!state.sizes.has(entry.path)) {
+      sizeCell.textContent = "…";
+    } else {
+      const stat = state.sizes.get(entry.path);
+      sizeCell.textContent = stat ? formatSize(stat.size) : "—";
+      if (stat) sizeCell.title = `${stat.files} файлов, ${stat.dirs} папок`;
+    }
+  } else {
+    sizeCell.textContent = formatSize(entry.size);
+  }
 
   const typeCell = document.createElement("div");
   typeCell.className = "cell cell-type";
@@ -331,6 +417,7 @@ function renderList() {
     el.list.appendChild(frag);
   }
 
+  scheduleFolderSizes(items);
   renderSortHead();
   updateStatus();
 }
@@ -404,16 +491,59 @@ async function navigate(path, opts = {}) {
     markActiveSidebar();
     updateDiskUsage();
   } catch (err) {
-    toast(String(err));
+    handleListError(err);
   }
 }
 
-async function refresh() {
+function handleListError(err) {
+  if (typeof err === "string") {
+    toast(err);
+    return;
+  }
+  const code = err && err.code ? err.code : "other";
+  const message = err && err.message ? err.message : String(err);
+  if (code === "denied" && !state.elevated) {
+    showDeniedDialog(message);
+  } else {
+    toast(message);
+  }
+}
+
+async function showDeniedDialog(message) {
+  const ok = await confirmDialog(
+    "Нет доступа",
+    `${message}\n\nЭто защищённая системная папка. Можно перезапустить Flyre от имени администратора — но это помогает не для всех служебных папок, а папки-ярлыки вроде «Documents and Settings» недоступны даже админу.`,
+    "Запустить от админа"
+  );
+  if (!ok) return;
+  try {
+    await invoke("relaunch_as_admin");
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e));
+  }
+}
+
+async function refresh(options = {}) {
   if (!state.path) return;
+  const { silent = false } = options;
   const keep = new Set(state.selected);
-  await navigate(state.path, { push: false });
-  state.selected = new Set([...keep].filter((p) => entryByPath(p)));
-  renderList();
+  const keepFilter = state.filter;
+  const scroll = el.list.scrollTop;
+  try {
+    const listing = await invoke("list_dir", { path: state.path, showHidden: state.showHidden });
+    state.path = listing.path;
+    state.parent = listing.parent;
+    state.entries = listing.entries;
+    state.selected = new Set([...keep].filter((p) => listing.entries.some((e) => e.path === p)));
+    state.filter = keepFilter;
+    el.searchInput.value = keepFilter;
+    el.pathInput.value = listing.path;
+    renderList();
+    el.list.scrollTop = scroll;
+    updateDiskUsage();
+  } catch (err) {
+    if (!silent) handleListError(err);
+  }
 }
 
 async function updateDiskUsage() {
@@ -505,6 +635,59 @@ async function paste() {
   }
 }
 
+async function transferPaths(paths, dest, move) {
+  if (!paths || !paths.length || !dest) return;
+  try {
+    const count = await invoke("copy_paths", { paths, dest, cut: !!move });
+    await refresh();
+    toast(`${move ? "Перемещено" : "Скопировано"}: ${count} эл.`);
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e));
+  }
+}
+
+function clearDropHints() {
+  el.list.querySelectorAll(".drop-target").forEach((r) => r.classList.remove("drop-target"));
+  document.body.classList.remove("dragging-over");
+}
+
+function rowAtPoint(x, y) {
+  const rows = el.list.querySelectorAll(".row");
+  for (const row of rows) {
+    const r = row.getBoundingClientRect();
+    if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return row;
+  }
+  return null;
+}
+
+async function initNativeDragDrop() {
+  const api = window.__TAURI__ && window.__TAURI__.event;
+  if (!api || !api.listen) return;
+
+  await api.listen("flyre://drag-enter", () => document.body.classList.add("dragging-over"));
+  await api.listen("flyre://drag-leave", () => clearDropHints());
+  await api.listen("flyre://drag-over", (event) => {
+    const [px, py] = event.payload || [];
+    const dpr = window.devicePixelRatio || 1;
+    const row = rowAtPoint(px / dpr, py / dpr);
+    el.list.querySelectorAll(".drop-target").forEach((r) => r.classList.remove("drop-target"));
+    if (!row) return;
+    const target = entryByPath(row.dataset.path);
+    if (target && target.is_dir) row.classList.add("drop-target");
+  });
+  await api.listen("flyre://drop", async (event) => {
+    const [paths, px, py] = event.payload || [];
+    clearDropHints();
+    if (!Array.isArray(paths) || !paths.length) return;
+    const dpr = window.devicePixelRatio || 1;
+    const row = rowAtPoint(px / dpr, py / dpr);
+    const target = row ? entryByPath(row.dataset.path) : null;
+    const dest =
+      target && target.is_dir && !paths.includes(target.path) ? target.path : state.path;
+    await transferPaths(paths, dest, false);
+  });
+}
+
 async function deleteSelection() {
   const items = selectedEntries();
   if (!items.length) return;
@@ -590,6 +773,49 @@ async function newFolder() {
   }
 }
 
+async function copySelectedPaths() {
+  const items = selectedEntries();
+  if (!items.length) return;
+  try {
+    await invoke("copy_text", { text: items.map((i) => i.path).join("\r\n") });
+    toast("Путь скопирован");
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e));
+  }
+}
+
+async function openWithSelected() {
+  const items = selectedEntries();
+  if (!items.length) return;
+  try {
+    await invoke("open_with", { path: items[0].path });
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e));
+  }
+}
+
+async function propertiesSelected() {
+  const items = selectedEntries();
+  if (!items.length) return;
+  try {
+    await invoke("show_properties", { path: items[0].path });
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e));
+  }
+}
+
+async function relaunchAsAdmin() {
+  if (state.elevated) {
+    toast("Flyre уже запущен от имени администратора");
+    return;
+  }
+  try {
+    await invoke("relaunch_as_admin");
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e));
+  }
+}
+
 async function revealSelected() {
   const items = selectedEntries();
   if (!items.length) return;
@@ -626,9 +852,13 @@ function openContextMenu(x, y, entry) {
   const single = state.selected.size === 1;
 
   if (hasSelection) {
+    const first = single ? selectedEntries()[0] : null;
+    const isDir = first ? first.is_dir : false;
     el.menu.append(
       menuItem("Открыть", "Enter", () => openSelected()),
+      menuItem("Открыть с помощью…", "", () => openWithSelected(), !single || isDir),
       menuItem("Показать в Проводнике", "", () => revealSelected()),
+      menuItem("Свойства", "Alt+Enter", () => propertiesSelected()),
       menuSep(),
       menuItem("Копировать", "Ctrl+C", () => copySelection(false)),
       menuItem("Вырезать", "Ctrl+X", () => copySelection(true)),
@@ -636,6 +866,7 @@ function openContextMenu(x, y, entry) {
       menuSep(),
       menuItem("Переименовать", "F2", () => renameSelected(), !single),
       menuItem("Удалить", "Del", () => deleteSelection()),
+      menuItem("Копировать путь", "Ctrl+Shift+C", () => copySelectedPaths()),
       menuSep(),
       menuItem("Создать папку", "Ctrl+Shift+N", () => newFolder())
     );
@@ -643,7 +874,9 @@ function openContextMenu(x, y, entry) {
     el.menu.append(
       menuItem("Вставить", "Ctrl+V", () => paste(), !state.clipboard),
       menuItem("Создать папку", "Ctrl+Shift+N", () => newFolder()),
-      menuItem("Обновить", "F5", () => refresh())
+      menuItem("Обновить", "F5", () => refresh()),
+      menuSep(),
+      menuItem("Перезапустить от администратора", "", () => relaunchAsAdmin(), state.elevated)
     );
   }
 
@@ -706,7 +939,7 @@ el.pathInput.addEventListener("keydown", async (e) => {
     try {
       await navigate(value);
     } catch (err) {
-      toast(String(err));
+      handleListError(err);
     }
   }
   if (e.key === "Escape") {
@@ -751,6 +984,46 @@ el.list.addEventListener("mousedown", (e) => {
     state.lastIndex = -1;
     applySelection();
   }
+  if (e.button !== 0) return;
+  const row = e.target.closest(".row");
+  if (!row) return;
+  pointerDrag = { startX: e.clientX, startY: e.clientY, active: false };
+});
+
+document.addEventListener("mousemove", (e) => {
+  if (!pointerDrag) return;
+  if (e.buttons === 0) {
+    pointerDrag = null;
+    clearDropHints();
+    return;
+  }
+  if (!pointerDrag.active) {
+    const distance = Math.hypot(e.clientX - pointerDrag.startX, e.clientY - pointerDrag.startY);
+    if (distance < 6) return;
+    pointerDrag.active = true;
+    document.body.classList.add("dragging-over");
+  }
+  el.list.querySelectorAll(".drop-target").forEach((r) => r.classList.remove("drop-target"));
+  const row = rowAtPoint(e.clientX, e.clientY);
+  if (!row) return;
+  const target = entryByPath(row.dataset.path);
+  if (target && target.is_dir && !state.selected.has(target.path)) {
+    row.classList.add("drop-target");
+  }
+});
+
+document.addEventListener("mouseup", async (e) => {
+  if (!pointerDrag) return;
+  const drag = pointerDrag;
+  pointerDrag = null;
+  if (!drag.active) return;
+  clearDropHints();
+  const paths = [...state.selected];
+  if (!paths.length) return;
+  const row = rowAtPoint(e.clientX, e.clientY);
+  const target = row ? entryByPath(row.dataset.path) : null;
+  if (!target || !target.is_dir || paths.includes(target.path)) return;
+  await transferPaths(paths, target.path, e.shiftKey);
 });
 
 el.list.addEventListener("contextmenu", (e) => {
@@ -790,9 +1063,15 @@ document.addEventListener("keydown", (e) => {
 
   if (typing) return;
 
-  if (e.ctrlKey && e.key.toLowerCase() === "c") {
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") {
+    e.preventDefault();
+    copySelectedPaths();
+  } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "c") {
     e.preventDefault();
     copySelection(false);
+  } else if (e.altKey && e.key === "Enter") {
+    e.preventDefault();
+    propertiesSelected();
   } else if (e.ctrlKey && e.key.toLowerCase() === "x") {
     e.preventDefault();
     copySelection(true);
@@ -856,6 +1135,15 @@ async function init() {
   el.btnNewFolder.innerHTML = SVG.newFolder;
   el.btnDelete.innerHTML = SVG.trash;
 
+  invoke("is_elevated")
+    .then((value) => {
+      state.elevated = !!value;
+      el.statusAdmin.classList.toggle("hidden", !state.elevated);
+    })
+    .catch(() => {});
+
+  initNativeDragDrop().catch((e) => toast("Перетаскивание из Проводника недоступно: " + e));
+
   try {
     const [drives, folders] = await Promise.all([invoke("list_drives"), invoke("quick_folders")]);
     renderSidebar(drives, folders);
@@ -867,8 +1155,18 @@ async function init() {
       toast("Не удалось определить стартовую папку");
     }
   } catch (e) {
-    toast(String(e));
+    toast(String(e && e.message ? e.message : e));
   }
 }
+
+let focusRefreshTimer = null;
+window.addEventListener("focus", () => {
+  clearTimeout(focusRefreshTimer);
+  focusRefreshTimer = setTimeout(() => {
+    if (!state.path) return;
+    if (document.activeElement && document.activeElement.tagName === "INPUT") return;
+    refresh({ silent: true });
+  }, 500);
+});
 
 init();
