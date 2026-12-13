@@ -1,0 +1,874 @@
+const { invoke } = window.__TAURI__.core;
+
+const SVG = {
+  back: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
+  forward: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
+  up: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
+  refresh: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg>',
+  eye: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>',
+  newFolder: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h3.6l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6M9 14h6"/></svg>',
+  trash: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/></svg>',
+  drive: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 15h.01"/></svg>',
+  folder: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  desktop: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
+  doc: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg>',
+  down: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 4v10m0 0l4-4m-4 4l-4-4"/><path d="M4 18h16"/></svg>',
+  pic: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-6 6"/></svg>',
+  music: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>',
+  video: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 9l5-3v12l-5-3z"/></svg>',
+  home: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 11l8-7 8 7v9H4z"/><path d="M10 20v-6h4v6"/></svg>',
+  disk: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15h.01M11 15h.01"/></svg>',
+};
+
+const CATEGORY = {
+  img: ["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "ico", "heic", "tiff", "psd"],
+  vid: ["mp4", "mkv", "avi", "mov", "wmv", "webm", "flv", "m4v"],
+  aud: ["mp3", "wav", "flac", "ogg", "m4a", "aac", "wma", "opus"],
+  arc: ["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso"],
+  doc: ["doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "rtf", "csv"],
+  pdf: ["pdf"],
+  code: ["js", "ts", "jsx", "tsx", "html", "css", "scss", "json", "xml", "rs", "py", "go", "java", "c", "cpp", "h", "cs", "php", "sh", "ps1", "bat", "sql", "yml", "yaml", "toml"],
+  exe: ["exe", "msi", "dll", "sys", "com"],
+  txt: ["txt", "md", "log", "ini", "cfg", "conf"],
+};
+
+const state = {
+  path: "",
+  parent: null,
+  entries: [],
+  sortKey: "name",
+  sortDir: 1,
+  selected: new Set(),
+  lastIndex: -1,
+  clipboard: null,
+  showHidden: false,
+  filter: "",
+  history: [],
+  histIndex: -1,
+  loading: false,
+  lastClickPath: null,
+  lastClickTime: 0,
+};
+
+const el = {
+  sidebar: document.getElementById("sidebar"),
+  driveSummary: document.getElementById("driveSummary"),
+  list: document.getElementById("list"),
+  listHead: document.getElementById("listHead"),
+  pathInput: document.getElementById("pathInput"),
+  searchInput: document.getElementById("searchInput"),
+  btnBack: document.getElementById("btnBack"),
+  btnForward: document.getElementById("btnForward"),
+  btnUp: document.getElementById("btnUp"),
+  btnRefresh: document.getElementById("btnRefresh"),
+  btnHidden: document.getElementById("btnHidden"),
+  btnNewFolder: document.getElementById("btnNewFolder"),
+  btnDelete: document.getElementById("btnDelete"),
+  statusCount: document.getElementById("statusCount"),
+  statusSelection: document.getElementById("statusSelection"),
+  statusDisk: document.getElementById("statusDisk"),
+  menu: document.getElementById("menu"),
+  overlay: document.getElementById("overlay"),
+  dialogTitle: document.getElementById("dialogTitle"),
+  dialogText: document.getElementById("dialogText"),
+  dialogOk: document.getElementById("dialogOk"),
+  dialogCancel: document.getElementById("dialogCancel"),
+  toast: document.getElementById("toast"),
+};
+
+/* ---------- helpers ---------- */
+
+function category(ext) {
+  for (const key of Object.keys(CATEGORY)) {
+    if (CATEGORY[key].includes(ext)) return key;
+  }
+  return "";
+}
+
+function formatSize(bytes) {
+  if (!bytes) return "0 Б";
+  const units = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+  let value = bytes;
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024;
+    i++;
+  }
+  const digits = value >= 100 || i === 0 ? 0 : 1;
+  return `${value.toFixed(digits).replace(".", ",")} ${units[i]}`;
+}
+
+function formatDate(ms) {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const date = d.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric" });
+  const time = d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  return `${date} ${time}`;
+}
+
+function basename(p) {
+  return p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
+}
+
+let toastTimer = null;
+function toast(message) {
+  el.toast.textContent = message;
+  el.toast.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.toast.classList.add("hidden"), 4200);
+}
+
+function confirmDialog(title, text, okLabel = "Удалить") {
+  return new Promise((resolve) => {
+    el.dialogTitle.textContent = title;
+    el.dialogText.textContent = text;
+    el.dialogOk.textContent = okLabel;
+    el.overlay.classList.remove("hidden");
+
+    const done = (value) => {
+      el.overlay.classList.add("hidden");
+      el.dialogOk.onclick = null;
+      el.dialogCancel.onclick = null;
+      el.overlay.onclick = null;
+      resolve(value);
+    };
+    el.dialogOk.onclick = () => done(true);
+    el.dialogCancel.onclick = () => done(false);
+    el.overlay.onclick = (e) => {
+      if (e.target === el.overlay) done(false);
+    };
+  });
+}
+
+function entryByPath(p) {
+  return state.entries.find((e) => e.path === p);
+}
+
+function visibleEntries() {
+  let items = state.entries;
+  if (state.filter) {
+    const q = state.filter.toLowerCase();
+    items = items.filter((e) => e.name.toLowerCase().includes(q));
+  }
+  const key = state.sortKey;
+  const dir = state.sortDir;
+  return [...items].sort((a, b) => {
+    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+    if (key === "size") return ((a.size - b.size) || 0) * dir;
+    if (key === "modified") return ((a.modified || 0) - (b.modified || 0)) * dir;
+    if (key === "ext") {
+      const ea = a.is_dir ? "" : a.ext;
+      const eb = b.is_dir ? "" : b.ext;
+      return ea.localeCompare(eb, "ru") * dir || a.name.localeCompare(b.name, "ru") * dir;
+    }
+    return a.name.localeCompare(b.name, "ru", { numeric: true }) * dir;
+  });
+}
+
+/* ---------- sidebar ---------- */
+
+function sideItem(icon, name, meta, path, extraClass = "") {
+  const btn = document.createElement("button");
+  btn.className = `side-item ${extraClass}`;
+  btn.dataset.path = path;
+  btn.innerHTML = `${SVG[icon] || SVG.folder}<span class="side-name"></span><span class="side-meta"></span>`;
+  btn.querySelector(".side-name").textContent = name;
+  btn.querySelector(".side-meta").textContent = meta;
+  btn.addEventListener("click", () => navigate(path));
+  return btn;
+}
+
+function renderSidebar(drives, folders) {
+  el.sidebar.innerHTML = "";
+
+  const driveTitle = document.createElement("div");
+  driveTitle.className = "side-title";
+  driveTitle.textContent = "Диски";
+  el.sidebar.appendChild(driveTitle);
+
+  drives.forEach((d) => {
+    const meta = d.total ? formatSize(d.free) : "";
+    el.sidebar.appendChild(sideItem("drive", d.name, meta, d.path));
+  });
+
+  if (folders.length) {
+    const t = document.createElement("div");
+    t.className = "side-title";
+    t.textContent = "Быстрый доступ";
+    el.sidebar.appendChild(t);
+    const iconMap = {
+      desktop: "desktop",
+      doc: "doc",
+      down: "down",
+      pic: "pic",
+      music: "music",
+      video: "video",
+      home: "home",
+    };
+    folders.forEach((f) => {
+      el.sidebar.appendChild(sideItem(iconMap[f.icon] || "folder", f.name, "", f.path));
+    });
+  }
+
+  markActiveSidebar();
+}
+
+function markActiveSidebar() {
+  [...el.sidebar.querySelectorAll(".side-item")].forEach((node) => {
+    const p = (node.dataset.path || "").toLowerCase();
+    node.classList.toggle("active", !!state.path && p === state.path.toLowerCase());
+  });
+}
+
+/* ---------- rendering ---------- */
+
+function buildRow(entry) {
+  const row = document.createElement("div");
+  row.className = "row";
+  row.dataset.path = entry.path;
+  if (state.selected.has(entry.path)) row.classList.add("selected");
+  if (state.clipboard && state.clipboard.mode === "cut" && state.clipboard.paths.includes(entry.path)) {
+    row.classList.add("cut");
+  }
+
+  const nameCell = document.createElement("div");
+  nameCell.className = "cell cell-name";
+  const icon = document.createElement("div");
+  if (entry.is_dir) {
+    icon.className = "ficon dir";
+    icon.innerHTML = '<svg width="19" height="19" viewBox="0 0 24 24"><path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h3.3c.6 0 1.2.25 1.6.7L11.4 7H19a2 2 0 0 1 2 2v1H3z" fill="#5b8dff"/><path d="M3 9.4h18v7.4a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 16.8z" fill="#8ab0ff"/></svg>';
+  } else {
+    const cat = category(entry.ext);
+    icon.className = `ficon ${cat ? "t-" + cat : "t-file"}`;
+    icon.textContent = entry.ext ? entry.ext.slice(0, 3).toUpperCase() : "";
+  }
+  const label = document.createElement("span");
+  label.className = "name-text";
+  label.textContent = entry.name;
+  nameCell.append(icon, label);
+
+  if (entry.hidden) {
+    const mark = document.createElement("span");
+    mark.className = "hidden-mark";
+    mark.textContent = "скрытый";
+    nameCell.appendChild(mark);
+  }
+
+  const sizeCell = document.createElement("div");
+  sizeCell.className = "cell cell-num";
+  sizeCell.textContent = entry.is_dir ? "—" : formatSize(entry.size);
+
+  const typeCell = document.createElement("div");
+  typeCell.className = "cell cell-type";
+  typeCell.textContent = entry.is_dir ? "Папка" : entry.ext ? entry.ext.toUpperCase() : "Файл";
+
+  const dateCell = document.createElement("div");
+  dateCell.className = "cell cell-num";
+  dateCell.textContent = formatDate(entry.modified);
+
+  row.append(nameCell, sizeCell, typeCell, dateCell);
+
+  row.addEventListener("mousedown", (e) => {
+    if (e.button === 2) {
+      if (!state.selected.has(entry.path)) {
+        state.selected = new Set([entry.path]);
+        applySelection();
+      }
+      return;
+    }
+    if (e.button !== 0) return;
+    const now = Date.now();
+    const isSecondClick =
+      !e.ctrlKey && !e.shiftKey && state.lastClickPath === entry.path && now - state.lastClickTime < 500;
+
+    const idx = visibleEntries().findIndex((x) => x.path === entry.path);
+    if (e.ctrlKey || e.metaKey) {
+      state.selected.has(entry.path)
+        ? state.selected.delete(entry.path)
+        : state.selected.add(entry.path);
+    } else if (e.shiftKey && state.lastIndex >= 0) {
+      const items = visibleEntries();
+      const [a, b] = [state.lastIndex, idx].sort((x, y) => x - y);
+      for (let i = a; i <= b; i++) state.selected.add(items[i].path);
+    } else {
+      state.selected = new Set([entry.path]);
+      state.lastIndex = idx;
+    }
+    applySelection();
+
+    if (isSecondClick) {
+      state.lastClickPath = null;
+      state.lastClickTime = 0;
+      openEntry(entry);
+      return;
+    }
+    state.lastClickPath = entry.path;
+    state.lastClickTime = now;
+  });
+
+  row.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    openContextMenu(e.clientX, e.clientY, entry);
+  });
+
+  return row;
+}
+
+function renderList() {
+  const items = visibleEntries();
+  el.list.innerHTML = "";
+
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.innerHTML = state.filter
+      ? `<div>Ничего не найдено</div><div class="hidden-mark">по запросу «${state.filter}»</div>`
+      : "<div>Папка пуста</div>";
+    el.list.appendChild(empty);
+  } else {
+    const frag = document.createDocumentFragment();
+    items.forEach((entry) => frag.appendChild(buildRow(entry)));
+    el.list.appendChild(frag);
+  }
+
+  renderSortHead();
+  updateStatus();
+}
+
+function applySelection() {
+  const cutSet =
+    state.clipboard && state.clipboard.mode === "cut" ? new Set(state.clipboard.paths) : null;
+  [...el.list.querySelectorAll(".row")].forEach((row) => {
+    row.classList.toggle("selected", state.selected.has(row.dataset.path));
+    row.classList.toggle("cut", !!cutSet && cutSet.has(row.dataset.path));
+  });
+  updateStatus();
+}
+
+function renderSortHead() {
+  [...el.listHead.querySelectorAll(".col")].forEach((col) => {
+    const active = col.dataset.sort === state.sortKey;
+    col.classList.toggle("sorted", active);
+    const old = col.querySelector(".arrow");
+    if (old) old.remove();
+    if (active) {
+      const arrow = document.createElement("span");
+      arrow.className = "arrow";
+      arrow.textContent = state.sortDir === 1 ? "▲" : "▼";
+      col.appendChild(arrow);
+    }
+  });
+}
+
+function updateStatus() {
+  const items = visibleEntries();
+  el.statusCount.textContent = `${items.length} объектов`;
+  const selected = [...state.selected].map(entryByPath).filter(Boolean);
+  if (selected.length) {
+    const total = selected.reduce((sum, e) => sum + (e.is_dir ? 0 : e.size), 0);
+    el.statusSelection.textContent = `выбрано ${selected.length} · ${formatSize(total)}`;
+  } else {
+    el.statusSelection.textContent = "";
+  }
+  el.btnBack.disabled = state.histIndex <= 0;
+  el.btnForward.disabled = state.histIndex >= state.history.length - 1;
+  el.btnUp.disabled = !state.parent;
+  el.btnHidden.classList.toggle("on", state.showHidden);
+}
+
+/* ---------- navigation ---------- */
+
+async function navigate(path, opts = {}) {
+  const { push = true } = opts;
+  if (!path) return;
+  try {
+    const listing = await invoke("list_dir", { path, showHidden: state.showHidden });
+    state.path = listing.path;
+    state.parent = listing.parent;
+    state.entries = listing.entries;
+    state.selected = new Set();
+    state.lastIndex = -1;
+    state.filter = "";
+    el.searchInput.value = "";
+    el.pathInput.value = listing.path;
+
+    if (push) {
+      state.history = state.history.slice(0, state.histIndex + 1);
+      if (state.history[state.history.length - 1] !== listing.path) {
+        state.history.push(listing.path);
+        state.histIndex = state.history.length - 1;
+      }
+    }
+
+    renderList();
+    markActiveSidebar();
+    updateDiskUsage();
+  } catch (err) {
+    toast(String(err));
+  }
+}
+
+async function refresh() {
+  if (!state.path) return;
+  const keep = new Set(state.selected);
+  await navigate(state.path, { push: false });
+  state.selected = new Set([...keep].filter((p) => entryByPath(p)));
+  renderList();
+}
+
+async function updateDiskUsage() {
+  try {
+    const [free, total] = await invoke("dir_usage", { path: state.path });
+    if (total) {
+      el.statusDisk.textContent = `Свободно ${formatSize(free)} из ${formatSize(total)}`;
+      el.driveSummary.textContent = `На диске свободно ${formatSize(free)}`;
+    } else {
+      el.statusDisk.textContent = "";
+      el.driveSummary.textContent = "";
+    }
+  } catch {
+    el.statusDisk.textContent = "";
+  }
+}
+
+function goBack() {
+  if (state.histIndex <= 0) return;
+  state.histIndex--;
+  navigate(state.history[state.histIndex], { push: false });
+}
+
+function goForward() {
+  if (state.histIndex >= state.history.length - 1) return;
+  state.histIndex++;
+  navigate(state.history[state.histIndex], { push: false });
+}
+
+function goUp() {
+  if (state.parent) navigate(state.parent);
+}
+
+/* ---------- actions ---------- */
+
+async function openEntry(entry) {
+  if (entry.is_dir) {
+    navigate(entry.path);
+  } else {
+    try {
+      await invoke("open_path", { path: entry.path });
+    } catch (e) {
+      toast(String(e));
+    }
+  }
+}
+
+function selectedEntries() {
+  return [...state.selected].map(entryByPath).filter(Boolean);
+}
+
+async function openSelected() {
+  const items = selectedEntries();
+  if (!items.length) return;
+  for (const item of items.slice(0, 12)) {
+    if (item.is_dir) {
+      navigate(item.path);
+      return;
+    }
+    try {
+      await invoke("open_path", { path: item.path });
+    } catch (e) {
+      toast(String(e));
+      return;
+    }
+  }
+}
+
+function copySelection(cut) {
+  const items = [...state.selected];
+  if (!items.length) return;
+  state.clipboard = { mode: cut ? "cut" : "copy", paths: items };
+  applySelection();
+}
+
+async function paste() {
+  if (!state.clipboard || !state.clipboard.paths.length) return;
+  try {
+    const count = await invoke("copy_paths", {
+      paths: state.clipboard.paths,
+      dest: state.path,
+      cut: state.clipboard.mode === "cut",
+    });
+    if (state.clipboard.mode === "cut") state.clipboard = null;
+    await refresh();
+    toast(`Готово: ${count} эл.`);
+  } catch (e) {
+    toast(String(e));
+  }
+}
+
+async function deleteSelection() {
+  const items = selectedEntries();
+  if (!items.length) return;
+  const label = items.length === 1 ? `«${items[0].name}»` : `${items.length} элементов`;
+  const ok = await confirmDialog(
+    "Удалить в корзину?",
+    `${label} будет перемещено в корзину.`,
+    "Удалить"
+  );
+  if (!ok) return;
+  try {
+    await invoke("delete_paths", { paths: items.map((i) => i.path) });
+    state.selected = new Set();
+    await refresh();
+  } catch (e) {
+    toast(String(e));
+  }
+}
+
+function startRename(entry, row) {
+  if (!row) return;
+  const cell = row.querySelector(".cell-name");
+  const label = cell.querySelector(".name-text");
+  if (!label) return;
+  const input = document.createElement("input");
+  input.className = "rename-input";
+  input.value = entry.name;
+  input.spellcheck = false;
+
+  const extStart = entry.is_dir ? entry.name.length : entry.name.lastIndexOf(".");
+  const selectTo = extStart > 0 ? extStart : entry.name.length;
+
+  let finished = false;
+  const finish = async (commit) => {
+    if (finished) return;
+    finished = true;
+    const value = input.value.trim();
+    input.remove();
+    label.style.display = "";
+    if (!commit || !value || value === entry.name) return;
+    try {
+      await invoke("rename_path", { path: entry.path, newName: value });
+      await refresh();
+    } catch (e) {
+      toast(String(e));
+    }
+  };
+
+  label.style.display = "none";
+  cell.appendChild(input);
+  input.focus();
+  input.setSelectionRange(0, selectTo);
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") finish(true);
+    if (e.key === "Escape") finish(false);
+  });
+  input.addEventListener("blur", () => finish(true));
+}
+
+function renameSelected() {
+  const items = selectedEntries();
+  if (items.length !== 1) return;
+  const entry = items[0];
+  const row = el.list.querySelector(`.row[data-path="${CSS.escape(entry.path)}"]`);
+  startRename(entry, row);
+}
+
+async function newFolder() {
+  if (!state.path) return;
+  try {
+    const created = await invoke("create_dir", { parent: state.path });
+    await refresh();
+    const entry = entryByPath(created);
+    if (entry) {
+      state.selected = new Set([created]);
+      applySelection();
+      const row = el.list.querySelector(`.row[data-path="${CSS.escape(created)}"]`);
+      startRename(entry, row);
+    }
+  } catch (e) {
+    toast(String(e));
+  }
+}
+
+async function revealSelected() {
+  const items = selectedEntries();
+  if (!items.length) return;
+  try {
+    await invoke("reveal_path", { path: items[0].path });
+  } catch (e) {
+    toast(String(e));
+  }
+}
+
+/* ---------- context menu ---------- */
+
+function menuItem(label, hint, action, disabled = false) {
+  const btn = document.createElement("button");
+  btn.className = "menu-item";
+  btn.disabled = disabled;
+  btn.innerHTML = `<span>${label}</span><span class="hint">${hint || ""}</span>`;
+  btn.addEventListener("click", () => {
+    closeMenu();
+    action();
+  });
+  return btn;
+}
+
+function menuSep() {
+  const d = document.createElement("div");
+  d.className = "menu-sep";
+  return d;
+}
+
+function openContextMenu(x, y, entry) {
+  el.menu.innerHTML = "";
+  const hasSelection = state.selected.size > 0;
+  const single = state.selected.size === 1;
+
+  if (hasSelection) {
+    el.menu.append(
+      menuItem("Открыть", "Enter", () => openSelected()),
+      menuItem("Показать в Проводнике", "", () => revealSelected()),
+      menuSep(),
+      menuItem("Копировать", "Ctrl+C", () => copySelection(false)),
+      menuItem("Вырезать", "Ctrl+X", () => copySelection(true)),
+      menuItem("Вставить", "Ctrl+V", () => paste(), !state.clipboard),
+      menuSep(),
+      menuItem("Переименовать", "F2", () => renameSelected(), !single),
+      menuItem("Удалить", "Del", () => deleteSelection()),
+      menuSep(),
+      menuItem("Создать папку", "Ctrl+Shift+N", () => newFolder())
+    );
+  } else {
+    el.menu.append(
+      menuItem("Вставить", "Ctrl+V", () => paste(), !state.clipboard),
+      menuItem("Создать папку", "Ctrl+Shift+N", () => newFolder()),
+      menuItem("Обновить", "F5", () => refresh())
+    );
+  }
+
+  el.menu.classList.remove("hidden");
+  const rect = el.menu.getBoundingClientRect();
+  const px = Math.min(x, window.innerWidth - rect.width - 8);
+  const py = Math.min(y, window.innerHeight - rect.height - 8);
+  el.menu.style.left = `${Math.max(8, px)}px`;
+  el.menu.style.top = `${Math.max(8, py)}px`;
+}
+
+function closeMenu() {
+  el.menu.classList.add("hidden");
+}
+
+/* ---------- selection helpers ---------- */
+
+function moveSelection(delta) {
+  const items = visibleEntries();
+  if (!items.length) return;
+  const currentIndex = items.findIndex((e) => state.selected.has(e.path));
+  let next = currentIndex + delta;
+  if (currentIndex === -1) next = delta > 0 ? 0 : items.length - 1;
+  next = Math.max(0, Math.min(items.length - 1, next));
+  state.selected = new Set([items[next].path]);
+  state.lastIndex = next;
+  applySelection();
+  const row = el.list.querySelector(`.row[data-path="${CSS.escape(items[next].path)}"]`);
+  if (row) row.scrollIntoView({ block: "nearest" });
+}
+
+function selectAll() {
+  state.selected = new Set(visibleEntries().map((e) => e.path));
+  applySelection();
+}
+
+/* ---------- events ---------- */
+
+el.btnBack.addEventListener("click", goBack);
+el.btnForward.addEventListener("click", goForward);
+el.btnUp.addEventListener("click", goUp);
+el.btnRefresh.addEventListener("click", refresh);
+
+el.btnHidden.addEventListener("click", async () => {
+  state.showHidden = !state.showHidden;
+  await refresh();
+});
+
+el.btnNewFolder.addEventListener("click", newFolder);
+
+el.btnDelete.addEventListener("click", () => {
+  if (state.selected.size) deleteSelection();
+});
+
+el.pathInput.addEventListener("keydown", async (e) => {
+  if (e.key === "Enter") {
+    const value = el.pathInput.value.trim();
+    el.pathInput.blur();
+    if (!value) return;
+    try {
+      await navigate(value);
+    } catch (err) {
+      toast(String(err));
+    }
+  }
+  if (e.key === "Escape") {
+    el.pathInput.value = state.path;
+    el.pathInput.blur();
+    el.list.focus();
+  }
+});
+
+el.pathInput.addEventListener("focus", () => el.pathInput.select());
+
+el.searchInput.addEventListener("input", () => {
+  state.filter = el.searchInput.value.trim();
+  renderList();
+});
+
+el.searchInput.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    el.searchInput.value = "";
+    state.filter = "";
+    el.searchInput.blur();
+    renderList();
+  }
+});
+
+el.listHead.addEventListener("click", (e) => {
+  const col = e.target.closest(".col");
+  if (!col) return;
+  const key = col.dataset.sort;
+  if (state.sortKey === key) {
+    state.sortDir *= -1;
+  } else {
+    state.sortKey = key;
+    state.sortDir = key === "modified" ? -1 : 1;
+  }
+  renderList();
+});
+
+el.list.addEventListener("mousedown", (e) => {
+  if (e.target === el.list || e.target.classList.contains("empty")) {
+    state.selected = new Set();
+    state.lastIndex = -1;
+    applySelection();
+  }
+});
+
+el.list.addEventListener("contextmenu", (e) => {
+  if (e.target === el.list || e.target.classList.contains("empty")) {
+    e.preventDefault();
+    state.selected = new Set();
+    applySelection();
+    openContextMenu(e.clientX, e.clientY, null);
+  }
+});
+
+document.addEventListener("mousedown", (e) => {
+  if (!el.menu.contains(e.target)) closeMenu();
+});
+
+document.addEventListener("keydown", (e) => {
+  const typing =
+    e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable;
+
+  if (e.key === "Escape") {
+    if (!el.menu.classList.contains("hidden")) {
+      closeMenu();
+      return;
+    }
+    if (typing) return;
+    state.selected = new Set();
+    applySelection();
+    return;
+  }
+
+  if (e.ctrlKey && e.key.toLowerCase() === "l") {
+    e.preventDefault();
+    el.pathInput.focus();
+    el.pathInput.select();
+    return;
+  }
+
+  if (typing) return;
+
+  if (e.ctrlKey && e.key.toLowerCase() === "c") {
+    e.preventDefault();
+    copySelection(false);
+  } else if (e.ctrlKey && e.key.toLowerCase() === "x") {
+    e.preventDefault();
+    copySelection(true);
+  } else if (e.ctrlKey && e.key.toLowerCase() === "v") {
+    e.preventDefault();
+    paste();
+  } else if (e.ctrlKey && e.key.toLowerCase() === "a") {
+    e.preventDefault();
+    selectAll();
+  } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "n") {
+    e.preventDefault();
+    newFolder();
+  } else if (e.ctrlKey && e.key.toLowerCase() === "h") {
+    e.preventDefault();
+    state.showHidden = !state.showHidden;
+    refresh();
+  } else if (e.altKey && e.key === "ArrowLeft") {
+    e.preventDefault();
+    goBack();
+  } else if (e.altKey && e.key === "ArrowRight") {
+    e.preventDefault();
+    goForward();
+  } else if (e.key === "F5") {
+    e.preventDefault();
+    refresh();
+  } else if (e.key === "F2") {
+    e.preventDefault();
+    renameSelected();
+  } else if (e.key === "Delete") {
+    e.preventDefault();
+    deleteSelection();
+  } else if (e.key === "Backspace") {
+    e.preventDefault();
+    goUp();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    openSelected();
+  } else if (e.key === "ArrowDown") {
+    e.preventDefault();
+    moveSelection(1);
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    moveSelection(-1);
+  } else if (e.key === "Home") {
+    e.preventDefault();
+    moveSelection(-9999);
+  } else if (e.key === "End") {
+    e.preventDefault();
+    moveSelection(9999);
+  }
+});
+
+/* ---------- init ---------- */
+
+async function init() {
+  el.btnBack.innerHTML = SVG.back;
+  el.btnForward.innerHTML = SVG.forward;
+  el.btnUp.innerHTML = SVG.up;
+  el.btnRefresh.innerHTML = SVG.refresh;
+  el.btnHidden.innerHTML = SVG.eye;
+  el.btnNewFolder.innerHTML = SVG.newFolder;
+  el.btnDelete.innerHTML = SVG.trash;
+
+  try {
+    const [drives, folders] = await Promise.all([invoke("list_drives"), invoke("quick_folders")]);
+    renderSidebar(drives, folders);
+    const home = folders.find((f) => f.icon === "home");
+    const start = home ? home.path : drives[0]?.path;
+    if (start) {
+      await navigate(start);
+    } else {
+      toast("Не удалось определить стартовую папку");
+    }
+  } catch (e) {
+    toast(String(e));
+  }
+}
+
+init();

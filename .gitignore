@@ -1,0 +1,9 @@
+# История и настройки нейросети MultiTool
+.gigatool/
+
+# Зависимости и артефакты сборки
+node_modules/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+*.log

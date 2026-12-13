@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Flyre</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark"></div>
+          <div class="brand-text">
+            <span class="brand-name">Flyre</span>
+            <span class="brand-sub">файловый менеджер</span>
+          </div>
+        </div>
+        <nav class="side-scroll" id="sidebar"></nav>
+        <div class="side-footer" id="driveSummary"></div>
+      </aside>
+
+      <main class="main">
+        <div class="toolbar">
+          <button class="icon-btn" id="btnBack" title="Назад (Alt+←)" aria-label="Назад"></button>
+          <button class="icon-btn" id="btnForward" title="Вперёд (Alt+→)" aria-label="Вперёд"></button>
+          <button class="icon-btn" id="btnUp" title="Вверх (Backspace)" aria-label="Вверх"></button>
+          <button class="icon-btn" id="btnRefresh" title="Обновить (F5)" aria-label="Обновить"></button>
+          <div class="toolbar-sep"></div>
+          <div class="path-wrap">
+            <input id="pathInput" class="path-input" spellcheck="false" autocomplete="off" />
+          </div>
+          <div class="search-wrap">
+            <input id="searchInput" class="search-input" placeholder="Поиск в папке" spellcheck="false" />
+          </div>
+          <button class="icon-btn" id="btnHidden" title="Показывать скрытые файлы (Ctrl+H)" aria-label="Скрытые файлы"></button>
+          <div class="toolbar-sep"></div>
+          <button class="icon-btn" id="btnNewFolder" title="Создать папку (Ctrl+Shift+N)" aria-label="Создать папку"></button>
+          <button class="icon-btn" id="btnDelete" title="Удалить в корзину (Delete)" aria-label="Удалить"></button>
+        </div>
+
+        <div class="list-head" id="listHead">
+          <div class="col col-name" data-sort="name">Имя</div>
+          <div class="col col-size" data-sort="size">Размер</div>
+          <div class="col col-type" data-sort="ext">Тип</div>
+          <div class="col col-date" data-sort="modified">Изменён</div>
+        </div>
+
+        <div class="list" id="list" tabindex="0"></div>
+
+        <div class="statusbar">
+          <div class="status-left">
+            <span id="statusCount">—</span>
+            <span id="statusSelection"></span>
+          </div>
+          <div class="status-right" id="statusDisk"></div>
+        </div>
+      </main>
+    </div>
+
+    <div class="menu hidden" id="menu"></div>
+
+    <div class="overlay hidden" id="overlay">
+      <div class="dialog">
+        <div class="dialog-title" id="dialogTitle">Подтверждение</div>
+        <div class="dialog-text" id="dialogText"></div>
+        <div class="dialog-actions">
+          <button class="btn ghost" id="dialogCancel">Отмена</button>
+          <button class="btn danger" id="dialogOk">Удалить</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="toast hidden" id="toast"></div>
+
+    <script src="app.js"></script>
+  </body>
+</html>
