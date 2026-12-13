@@ -1,7 +1,10 @@
 # Builds Flyre with the GNU toolchain (MinGW-w64).
-# Usage: powershell -ExecutionPolicy Bypass -File build.ps1 [debug|release]
+# Usage: powershell -ExecutionPolicy Bypass -File build.ps1 [debug|release] [-Bundle]
 
-param([string]$Profile = "release")
+param(
+    [string]$Profile = "release",
+    [switch]$Bundle
+)
 
 $ErrorActionPreference = "Stop"
 
@@ -12,6 +15,18 @@ if (-not $mingw) {
 }
 
 $env:PATH = "$($mingw.FullName)\mingw64\bin;$env:PATH"
+$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
+
+if ($Bundle) {
+    Push-Location ..
+    try {
+        npx tauri build --bundles nsis
+        Write-Host "Installer: src-tauri\target\x86_64-pc-windows-gnu\release\bundle\nsis" -ForegroundColor Green
+    } finally {
+        Pop-Location
+    }
+    return
+}
 
 Push-Location src-tauri
 try {

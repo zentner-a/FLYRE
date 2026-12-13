@@ -44,11 +44,25 @@ powershell -ExecutionPolicy Bypass -File build.ps1 release
 
 Тесты файловых операций: `cargo +stable-x86_64-pc-windows-gnu test` в папке `src-tauri`.
 
+## Инсталлятор и раздача
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1 release -Bundle
+```
+
+Результат: `src-tauri\target\x86_64-pc-windows-gnu\release\bundle\nsis\Flyre_0.1.0_x64-setup.exe`
+(установка в профиль пользователя, ярлыки, деинсталлятор, при отсутствии WebView2 Runtime инсталлятор его доустановит).
+
+Важно: сборка под GNU линкует `WebView2Loader.dll` динамически, поэтому **один `flyre.exe` без DLL не запускается** — Windows пишет «система не обнаружила WebView2Loader.dll». DLL лежит в `src-tauri/webview2/` и попадает и в инсталлятор, и в портативный архив через `bundle.resources` в `tauri.conf.json`. Для GitHub Release загружайте `Flyre_0.1.0_x64-setup.exe`, а не голый exe.
+
+Портативная версия — папка с `flyre.exe` + `WebView2Loader.dll` (собирается в `Flyre_0.1.0_x64-portable.zip`).
+
 ## Структура
 
 - `src/` — интерфейс (чистый HTML/CSS/JS, без сборщика)
 - `src-tauri/src/main.rs` — команды Rust: листинг, диски, копирование/перемещение, удаление в корзину, переименование, создание папки
 - `src-tauri/icons/` — иконки (генерируются `node tools/gen-icon.js`)
+- `src-tauri/webview2/WebView2Loader.dll` — загрузчик WebView2 для GNU-сборки (уходит в бандл)
 - `.cargo/config.toml` — сборка под `x86_64-pc-windows-gnu`
 
 ## Ограничения MVP
