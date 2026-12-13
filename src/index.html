@@ -21,6 +21,11 @@
       </aside>
 
       <main class="main">
+        <div class="tabs">
+          <div class="tabs-list" id="tabsList"></div>
+          <button class="tab-add" id="btnNewTab" title="Новая вкладка (Ctrl+T)" aria-label="Новая вкладка">+</button>
+        </div>
+
         <div class="toolbar">
           <button class="icon-btn" id="btnBack" title="Назад (Alt+←)" aria-label="Назад"></button>
           <button class="icon-btn" id="btnForward" title="Вперёд (Alt+→)" aria-label="Вперёд"></button>
@@ -65,6 +70,34 @@
           </div>
         </div>
       </main>
+    </div>
+
+    <div class="overlay hidden" id="settingsOverlay">
+      <div class="dialog settings">
+        <div class="dialog-title">Настройки</div>
+        <label class="setting">
+          <input type="checkbox" id="setHidden" />
+          <span>Показывать скрытые и системные файлы</span>
+        </label>
+        <label class="setting">
+          <input type="checkbox" id="setSizes" />
+          <span>Считать размеры папок в фоне</span>
+        </label>
+        <label class="setting">
+          <input type="checkbox" id="setConfirm" />
+          <span>Спрашивать подтверждение при удалении</span>
+        </label>
+        <label class="setting">
+          <span class="setting-label">Тема интерфейса</span>
+          <select id="setTheme">
+            <option value="dark">Тёмная</option>
+            <option value="light">Светлая</option>
+          </select>
+        </label>
+        <div class="dialog-actions">
+          <button class="btn" id="settingsClose">Готово</button>
+        </div>
+      </div>
     </div>
 
     <div class="drop-overlay hidden" id="dropOverlay">

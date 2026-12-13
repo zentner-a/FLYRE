@@ -757,6 +757,117 @@ async fn reveal_path(path: String) -> Result<(), String> {    tauri::async_runti
 static CANCEL_COPY: AtomicBool = AtomicBool::new(false);
 const COPY_CHUNK: usize = 256 * 1024;
 
+#[derive(Clone)]
+enum UndoAction {
+    Rename { from: String, to: String },
+    Move { from: String, to: String },
+    Copy { created: String },
+    CreateDir { path: String },
+}
+
+impl UndoAction {
+    fn label(&self) -> &'static str {
+        match self {
+            UndoAction::Rename { .. } => "переименование",
+            UndoAction::Move { .. } => "перемещение",
+            UndoAction::Copy { .. } => "копирование",
+            UndoAction::CreateDir { .. } => "создание папки",
+        }
+    }
+}
+
+fn undo_stack() -> &'static std::sync::Mutex<Vec<UndoAction>> {
+    static STACK: std::sync::OnceLock<std::sync::Mutex<Vec<UndoAction>>> =
+        std::sync::OnceLock::new();
+    STACK.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+fn push_undo(actions: Vec<UndoAction>) {
+    if actions.is_empty() {
+        return;
+    }
+    if let Ok(mut stack) = undo_stack().lock() {
+        stack.extend(actions);
+        if stack.len() > 200 {
+            let extra = stack.len() - 200;
+            stack.drain(0..extra);
+        }
+    }
+}
+
+fn apply_undo(action: UndoAction) -> Result<(), String> {
+    match action {
+        UndoAction::Rename { from, to } => {
+            if Path::new(&from).exists() {
+                return Err("Отменить нельзя: исходное имя уже занято".into());
+            }
+            fs::rename(&to, &from)
+                .map_err(|e| format!("Не удалось отменить переименование: {e}"))?;
+        }
+        UndoAction::Move { from, to } => {
+            if Path::new(&from).exists() {
+                return Err("Отменить нельзя: исходный путь уже занят".into());
+            }
+            if fs::rename(&to, &from).is_err() {
+                let parent = Path::new(&from)
+                    .parent()
+                    .ok_or_else(|| "Не удалось определить папку назначения".to_string())?
+                    .to_string_lossy()
+                    .to_string();
+                copy_items_progress(
+                    &[to.clone()],
+                    &parent,
+                    true,
+                    &mut |_| {},
+                    &|| false,
+                    &mut Vec::new(),
+                )?;
+                let target = Path::new(&parent).join(
+                    Path::new(&to)
+                        .file_name()
+                        .ok_or_else(|| "Не удалось определить имя".to_string())?,
+                );
+                if target.to_string_lossy() != from {
+                    fs::rename(&target, &from).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        UndoAction::Copy { created } => {
+            if Path::new(&created).exists() {
+                delete_items(&[created])?;
+            }
+        }
+        UndoAction::CreateDir { path } => {
+            if Path::new(&path).exists() {
+                let _ = fs::remove_dir(&path);
+                if Path::new(&path).exists() {
+                    delete_items(&[path])?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn undo_last() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let action = {
+            let mut stack = undo_stack()
+                .lock()
+                .map_err(|_| "Журнал операций недоступен".to_string())?;
+            stack.pop()
+        }
+        .ok_or_else(|| "Нечего отменять".to_string())?;
+
+        let label = action.label();
+        apply_undo(action)?;
+        Ok(format!("Отменено: {label}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn total_bytes(path: &Path) -> u64 {
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -868,10 +979,12 @@ async fn copy_paths(
                 let _ = progress_app.emit("flyre://copy-progress", (done, total));
             }
         };
-        let result = copy_items_progress(&paths, &dest, cut, &mut on, &cancel);
+        let mut journal: Vec<UndoAction> = Vec::new();
+        let result = copy_items_progress(&paths, &dest, cut, &mut on, &cancel, &mut journal);
         match result {
             Ok(count) => {
                 let _ = app.emit("flyre://copy-progress", (total.max(done), total.max(done)));
+                push_undo(journal);
                 Ok(count)
             }
             Err(e) if e == "Отменено" => Err(e),
@@ -893,6 +1006,7 @@ fn copy_items_progress(
     cut: bool,
     on: &mut dyn FnMut(u64),
     cancel: &dyn Fn() -> bool,
+    journal: &mut Vec<UndoAction>,
 ) -> Result<usize, String> {
     let dest_dir = PathBuf::from(trim_path(dest));
     if !dest_dir.is_dir() {
@@ -928,7 +1042,20 @@ fn copy_items_progress(
             copy_recursive_progress(&src, &target, on, cancel)
         };
         match result {
-            Ok(_) => done += 1,
+            Ok(_) => {
+                done += 1;
+                let target_path = target.to_string_lossy().to_string();
+                if cut {
+                    journal.push(UndoAction::Move {
+                        from: src.to_string_lossy().to_string(),
+                        to: target_path,
+                    });
+                } else {
+                    journal.push(UndoAction::Copy {
+                        created: target_path,
+                    });
+                }
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                 return Err("Отменено".into());
             }
@@ -940,14 +1067,20 @@ fn copy_items_progress(
 
 #[cfg(test)]
 fn copy_items(paths: &[String], dest: &str, cut: bool) -> Result<usize, String> {
-    copy_items_progress(paths, dest, cut, &mut |_| {}, &|| false)
+    copy_items_progress(paths, dest, cut, &mut |_| {}, &|| false, &mut Vec::new())
 }
 
 #[tauri::command]
 async fn delete_paths(paths: Vec<String>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || delete_items(&paths))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        delete_items(&paths)?;
+        if let Ok(mut stack) = undo_stack().lock() {
+            stack.clear();
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn delete_items(paths: &[String]) -> Result<(), String> {
@@ -985,9 +1118,16 @@ fn delete_items(paths: &[String]) -> Result<(), String> {
 
 #[tauri::command]
 async fn rename_path(path: String, new_name: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || rename_item(&path, &new_name))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let new_path = rename_item(&path, &new_name)?;
+        push_undo(vec![UndoAction::Rename {
+            from: path,
+            to: new_path.clone(),
+        }]);
+        Ok(new_path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn rename_item(path: &str, new_name: &str) -> Result<String, String> {
@@ -1012,9 +1152,15 @@ fn rename_item(path: &str, new_name: &str) -> Result<String, String> {
 
 #[tauri::command]
 async fn create_dir(parent: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || make_dir(&parent))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let created = make_dir(&parent)?;
+        push_undo(vec![UndoAction::CreateDir {
+            path: created.clone(),
+        }]);
+        Ok(created)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn make_dir(parent: &str) -> Result<String, String> {
@@ -1259,6 +1405,7 @@ fn main() {
             clipboard_write_files,
             clipboard_read_files,
             cancel_copy,
+            undo_last,
             is_elevated,
             relaunch_as_admin,
             is_default_manager,
@@ -1440,6 +1587,7 @@ mod tests {
             false,
             &mut on,
             &|| false,
+            &mut Vec::new(),
         )
         .unwrap();
 
@@ -1463,6 +1611,7 @@ mod tests {
             false,
             &mut |_| {},
             &|| true,
+            &mut Vec::new(),
         )
         .unwrap_err();
         assert_eq!(err, "Отменено");
@@ -1536,6 +1685,52 @@ mod tests {
         assert!(is_default_manager(), "после включения действие по умолчанию — Flyre");
         assert!(set_default_manager(false).is_ok());
         assert!(!is_default_manager(), "после выключения действие по умолчанию сброшено");
+    }
+
+    #[test]
+    fn undo_rename_and_copy_and_move() {
+        let dir = sandbox();
+
+        let file = dir.join("before.txt");
+        fs::write(&file, "x").unwrap();
+        let renamed = dir.join("after.txt");
+        fs::rename(&file, &renamed).unwrap();
+        apply_undo(UndoAction::Rename {
+            from: file.to_string_lossy().to_string(),
+            to: renamed.to_string_lossy().to_string(),
+        })
+        .unwrap();
+        assert!(file.exists());
+        assert!(!renamed.exists());
+
+        let copy_dir = dir.join("copies");
+        fs::create_dir_all(&copy_dir).unwrap();
+        let copy = copy_dir.join("copy.txt");
+        fs::write(&copy, "y").unwrap();
+        apply_undo(UndoAction::Copy {
+            created: copy.to_string_lossy().to_string(),
+        })
+        .unwrap();
+        assert!(!copy.exists());
+
+        let moved = copy_dir.join("moved.txt");
+        fs::write(&moved, "z").unwrap();
+        let move_back = dir.join("moved-back.txt");
+        apply_undo(UndoAction::Move {
+            from: move_back.to_string_lossy().to_string(),
+            to: moved.to_string_lossy().to_string(),
+        })
+        .unwrap();
+        assert!(!moved.exists());
+        assert!(move_back.exists());
+
+        let created_dir = dir.join("new-folder");
+        fs::create_dir_all(&created_dir).unwrap();
+        apply_undo(UndoAction::CreateDir {
+            path: created_dir.to_string_lossy().to_string(),
+        })
+        .unwrap();
+        assert!(!created_dir.exists());
     }
 
     #[test]

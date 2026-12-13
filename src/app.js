@@ -53,6 +53,9 @@ const state = {
   sizeActive: 0,
   elevated: false,
   isDefault: false,
+  tabs: [{ path: "", history: [], histIndex: -1, filter: "" }],
+  activeTab: 0,
+  settings: { showHidden: false, folderSizes: true, confirmDelete: true, theme: "dark" },
   search: { query: "", active: false, results: [], generation: 0 },
 };
 
@@ -79,6 +82,14 @@ const el = {
   statusAdmin: document.getElementById("statusAdmin"),
   menu: document.getElementById("menu"),
   overlay: document.getElementById("overlay"),
+  settingsOverlay: document.getElementById("settingsOverlay"),
+  setHidden: document.getElementById("setHidden"),
+  setSizes: document.getElementById("setSizes"),
+  setConfirm: document.getElementById("setConfirm"),
+  setTheme: document.getElementById("setTheme"),
+  settingsClose: document.getElementById("settingsClose"),
+  tabsList: document.getElementById("tabsList"),
+  btnNewTab: document.getElementById("btnNewTab"),
   dropOverlay: document.getElementById("dropOverlay"),
   dropOverlayLabel: document.getElementById("dropOverlayLabel"),
   progress: document.getElementById("progress"),
@@ -171,6 +182,7 @@ let sizeGeneration = 0;
 const sizeInFlight = new Set();
 
 function scheduleFolderSizes(items) {
+  if (!state.settings.folderSizes) return;
   const gen = sizeGeneration;
   let queued = 0;
   for (const entry of items) {
@@ -342,7 +354,7 @@ function buildRow(entry) {
   const sizeCell = document.createElement("div");
   sizeCell.className = "cell cell-num cell-size";
   if (entry.is_dir) {
-    if (entry.is_link) {
+    if (entry.is_link || !state.settings.folderSizes) {
       sizeCell.textContent = "—";
     } else if (!state.sizes.has(entry.path)) {
       sizeCell.textContent = "…";
@@ -478,6 +490,208 @@ function updateStatus() {
   el.btnHidden.classList.toggle("on", state.showHidden);
 }
 
+const SETTINGS_KEY = "flyre.settings.v1";
+
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) Object.assign(state.settings, JSON.parse(raw));
+  } catch (e) {
+    // настройки по умолчанию
+  }
+  applySettings();
+}
+
+function saveSettings() {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings));
+  } catch (e) {
+    // хранилище недоступно
+  }
+}
+
+function applySettings() {
+  state.showHidden = !!state.settings.showHidden;
+  document.body.dataset.theme = state.settings.theme === "light" ? "light" : "dark";
+  el.btnHidden.classList.toggle("on", state.showHidden);
+}
+
+function openSettings() {
+  el.setHidden.checked = !!state.settings.showHidden;
+  el.setSizes.checked = !!state.settings.folderSizes;
+  el.setConfirm.checked = !!state.settings.confirmDelete;
+  el.setTheme.value = state.settings.theme;
+  el.settingsOverlay.classList.remove("hidden");
+}
+
+function closeSettings() {
+  el.settingsOverlay.classList.add("hidden");
+}
+
+function bindSettings() {
+  el.setHidden.addEventListener("change", () => {
+    state.settings.showHidden = el.setHidden.checked;
+    saveSettings();
+    applySettings();
+    refresh();
+  });
+
+  el.setSizes.addEventListener("change", () => {
+    state.settings.folderSizes = el.setSizes.checked;
+    saveSettings();
+    if (!state.settings.folderSizes) state.sizes.clear();
+    renderList();
+  });
+
+  el.setConfirm.addEventListener("change", () => {
+    state.settings.confirmDelete = el.setConfirm.checked;
+    saveSettings();
+  });
+
+  el.setTheme.addEventListener("change", () => {
+    state.settings.theme = el.setTheme.value;
+    saveSettings();
+    applySettings();
+  });
+
+  el.settingsClose.addEventListener("click", closeSettings);
+  el.settingsOverlay.addEventListener("click", (e) => {
+    if (e.target === el.settingsOverlay) closeSettings();
+  });
+}
+
+/* ---------- tabs ---------- */
+
+const TABS_KEY = "flyre.tabs.v1";
+
+function tabTitle(path) {
+  if (!path) return "Flyre";
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const parts = trimmed.split(/[\\/]/);
+  const last = parts[parts.length - 1];
+  if (last) return last;
+  return trimmed || path;
+}
+
+function currentTab() {
+  return state.tabs[state.activeTab];
+}
+
+function persistTabs() {
+  try {
+    localStorage.setItem(
+      TABS_KEY,
+      JSON.stringify({ tabs: state.tabs, active: state.activeTab })
+    );
+  } catch (e) {
+    // хранилище недоступно — просто не сохраняем сессию
+  }
+}
+
+function loadTabs() {
+  try {
+    const raw = localStorage.getItem(TABS_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (!data || !Array.isArray(data.tabs) || !data.tabs.length) return null;
+    return data;
+  } catch (e) {
+    return null;
+  }
+}
+
+function saveTabState() {
+  const tab = currentTab();
+  if (!tab) return;
+  tab.path = state.path;
+  tab.history = [...state.history];
+  tab.histIndex = state.histIndex;
+  tab.filter = state.filter;
+  persistTabs();
+}
+
+function renderTabs() {
+  if (!el.tabsList) return;
+  el.tabsList.innerHTML = "";
+  state.tabs.forEach((tab, index) => {
+    const item = document.createElement("div");
+    item.className = `tab${index === state.activeTab ? " active" : ""}`;
+    item.title = tab.path || "Flyre";
+
+    const title = document.createElement("span");
+    title.className = "tab-title";
+    title.textContent = tabTitle(tab.path);
+    item.appendChild(title);
+
+    if (state.tabs.length > 1) {
+      const close = document.createElement("button");
+      close.className = "tab-close";
+      close.type = "button";
+      close.textContent = "×";
+      close.title = "Закрыть вкладку";
+      close.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeTab(index);
+      });
+      item.appendChild(close);
+    }
+
+    item.addEventListener("click", () => switchTab(index));
+    item.addEventListener("auxclick", (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        closeTab(index);
+      }
+    });
+    el.tabsList.appendChild(item);
+  });
+}
+
+async function switchTab(index) {
+  if (index === state.activeTab || !state.tabs[index]) return;
+  saveTabState();
+  state.activeTab = index;
+  const tab = state.tabs[index];
+  state.history = [...tab.history];
+  state.histIndex = tab.histIndex;
+  renderTabs();
+  await navigate(tab.path || state.path, { push: false });
+  if (tab.filter) {
+    state.filter = tab.filter;
+    el.searchInput.value = tab.filter;
+    renderList();
+  }
+}
+
+async function newTab(path) {
+  saveTabState();
+  const target = path || state.path;
+  state.tabs.push({ path: target, history: [target], histIndex: 0, filter: "" });
+  state.activeTab = state.tabs.length - 1;
+  renderTabs();
+  await navigate(target, { push: false });
+}
+
+async function closeTab(index) {
+  if (state.tabs.length <= 1) return;
+  const wasActive = index === state.activeTab;
+  state.tabs.splice(index, 1);
+  if (index < state.activeTab) {
+    state.activeTab--;
+  } else if (index === state.activeTab) {
+    state.activeTab = Math.min(state.activeTab, state.tabs.length - 1);
+  }
+  renderTabs();
+  if (wasActive) {
+    const tab = state.tabs[state.activeTab];
+    state.history = [...tab.history];
+    state.histIndex = tab.histIndex;
+    await navigate(tab.path || state.path, { push: false });
+  } else {
+    persistTabs();
+  }
+}
+
 /* ---------- navigation ---------- */
 
 async function navigate(path, opts = {}) {
@@ -508,6 +722,8 @@ async function navigate(path, opts = {}) {
     renderList();
     markActiveSidebar();
     updateDiskUsage();
+    saveTabState();
+    renderTabs();
   } catch (err) {
     handleListError(err);
   }
@@ -860,13 +1076,15 @@ async function initNativeDragDrop() {
 async function deleteSelection() {
   const items = selectedEntries();
   if (!items.length) return;
-  const label = items.length === 1 ? `«${items[0].name}»` : `${items.length} элементов`;
-  const ok = await confirmDialog(
-    "Удалить в корзину?",
-    `${label} будет перемещено в корзину.`,
-    "Удалить"
-  );
-  if (!ok) return;
+  if (state.settings.confirmDelete) {
+    const label = items.length === 1 ? `«${items[0].name}»` : `${items.length} элементов`;
+    const ok = await confirmDialog(
+      "Удалить в корзину?",
+      `${label} будет перемещено в корзину.`,
+      "Удалить"
+    );
+    if (!ok) return;
+  }
   try {
     await invoke("delete_paths", { paths: items.map((i) => i.path) });
     state.selected = new Set();
@@ -1003,6 +1221,16 @@ async function toggleDefaultManager() {
   }
 }
 
+async function undoLast() {
+  try {
+    const message = await invoke("undo_last");
+    await refresh({ silent: true });
+    toast(message);
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e));
+  }
+}
+
 async function relaunchAsAdmin() {
   if (state.elevated) {
     toast("Flyre уже запущен от имени администратора");
@@ -1073,9 +1301,10 @@ function openContextMenu(x, y, entry) {
     el.menu.append(
       menuItem("Вставить", "Ctrl+V", () => paste()),
       menuItem("Создать папку", "Ctrl+Shift+N", () => newFolder()),
-      menuSep(),
+      menuItem("Отменить последнее действие", "Ctrl+Z", () => undoLast()),
       menuItem("Обновить", "F5", () => refresh()),
       menuSep(),
+      menuItem("Настройки…", "Ctrl+,", () => openSettings()),
       menuItem(
         state.isDefault ? "Вернуть Проводник по умолчанию" : "Сделать файловым менеджером по умолчанию",
         "",
@@ -1120,6 +1349,11 @@ function selectAll() {
 
 /* ---------- events ---------- */
 
+el.btnNewTab.addEventListener("click", () => newTab());
+el.tabsList.addEventListener("dblclick", (e) => {
+  if (e.target === el.tabsList) newTab();
+});
+
 el.btnBack.addEventListener("click", goBack);
 el.btnForward.addEventListener("click", goForward);
 el.btnUp.addEventListener("click", goUp);
@@ -1127,6 +1361,9 @@ el.btnRefresh.addEventListener("click", refresh);
 
 el.btnHidden.addEventListener("click", async () => {
   state.showHidden = !state.showHidden;
+  state.settings.showHidden = state.showHidden;
+  saveSettings();
+  el.btnHidden.classList.toggle("on", state.showHidden);
   await refresh();
 });
 
@@ -1305,6 +1542,43 @@ document.addEventListener("keydown", (e) => {
 
   if (typing) return;
 
+  if (e.ctrlKey && e.key === "Tab") {
+    e.preventDefault();
+    const count = state.tabs.length;
+    if (count > 1) {
+      switchTab((state.activeTab + (e.shiftKey ? -1 : 1) + count) % count);
+    }
+    return;
+  }
+  if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "z") {
+    e.preventDefault();
+    undoLast();
+    return;
+  }
+  if (e.ctrlKey && e.key === ",") {
+    e.preventDefault();
+    openSettings();
+    return;
+  }
+  if (e.ctrlKey && e.key.toLowerCase() === "t") {
+    e.preventDefault();
+    newTab();
+    return;
+  }
+  if (e.ctrlKey && e.key.toLowerCase() === "w") {
+    e.preventDefault();
+    closeTab(state.activeTab);
+    return;
+  }
+  if (e.ctrlKey && /^[1-9]$/.test(e.key)) {
+    const index = Number(e.key) - 1;
+    if (index < state.tabs.length) {
+      e.preventDefault();
+      switchTab(index);
+    }
+    return;
+  }
+
   if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") {
     e.preventDefault();
     copySelectedPaths();
@@ -1329,6 +1603,9 @@ document.addEventListener("keydown", (e) => {
   } else if (e.ctrlKey && e.key.toLowerCase() === "h") {
     e.preventDefault();
     state.showHidden = !state.showHidden;
+    state.settings.showHidden = state.showHidden;
+    saveSettings();
+    el.btnHidden.classList.toggle("on", state.showHidden);
     refresh();
   } else if (e.altKey && e.key === "ArrowLeft") {
     e.preventDefault();
@@ -1369,6 +1646,9 @@ document.addEventListener("keydown", (e) => {
 /* ---------- init ---------- */
 
 async function init() {
+  loadSettings();
+  bindSettings();
+
   el.btnBack.innerHTML = SVG.back;
   el.btnForward.innerHTML = SVG.forward;
   el.btnUp.innerHTML = SVG.up;
@@ -1412,9 +1692,32 @@ async function init() {
     renderSidebar(drives, folders);
     const home = folders.find((f) => f.icon === "home");
     const launchPath = await invoke("startup_path").catch(() => null);
-    const start = launchPath || (home ? home.path : drives[0]?.path);
-    if (start) {
-      await navigate(start);
+    const fallback = launchPath || (home ? home.path : drives[0]?.path);
+
+    const saved = loadTabs();
+    if (saved && saved.tabs.some((tab) => tab && tab.path)) {
+      state.tabs = saved.tabs.map((tab) => ({
+        path: tab.path || "",
+        history: Array.isArray(tab.history) && tab.history.length ? tab.history : [tab.path || ""],
+        histIndex: typeof tab.histIndex === "number" ? tab.histIndex : 0,
+        filter: tab.filter || "",
+      }));
+      state.activeTab = Math.max(0, Math.min(saved.active || 0, state.tabs.length - 1));
+      renderTabs();
+      const active = state.tabs[state.activeTab];
+      state.history = [...active.history];
+      state.histIndex = active.histIndex;
+      await navigate(active.path || fallback, { push: false });
+      if (active.filter) {
+        state.filter = active.filter;
+        el.searchInput.value = active.filter;
+        renderList();
+      }
+    } else if (fallback) {
+      state.tabs = [{ path: fallback, history: [fallback], histIndex: 0, filter: "" }];
+      state.activeTab = 0;
+      renderTabs();
+      await navigate(fallback);
     } else {
       toast("Не удалось определить стартовую папку");
     }
