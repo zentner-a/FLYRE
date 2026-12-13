@@ -24,6 +24,10 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_SZ, RRF_RT_REG_SZ,
+};
 use windows_sys::Win32::UI::Shell::{
     DragQueryFileW, ShellExecuteW, DROPFILES, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
     FOF_NOERRORUI, FOF_SILENT, HDROP, SHFileOperationW, SHFILEOPSTRUCTW,
@@ -1059,6 +1063,161 @@ async fn dir_usage(path: String) -> Result<(u64, u64), String> {
     .map_err(|e| e.to_string())?
 }
 
+const DIR_SHELL: &str = r"Software\Classes\Directory\shell";
+const DIR_BG_SHELL: &str = r"Software\Classes\Directory\Background\shell";
+const DRIVE_SHELL: &str = r"Software\Classes\Drive\shell";
+
+fn reg_create(root: HKEY, sub: &str) -> Result<HKEY, String> {
+    let wsub = wide_str(sub);
+    let mut key: HKEY = std::ptr::null_mut();
+    let status = unsafe {
+        RegCreateKeyExW(
+            root,
+            wsub.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            KEY_WRITE,
+            std::ptr::null(),
+            &mut key,
+            std::ptr::null_mut(),
+        )
+    };
+    if status != 0 {
+        return Err(format!("Не удалось создать ключ реестра «{sub}» (код {status})"));
+    }
+    Ok(key)
+}
+
+fn reg_set_sz(key: HKEY, name: Option<&str>, value: &str) -> Result<(), String> {
+    let wname = name.map(wide_str);
+    let wvalue = wide_str(value);
+    let bytes: Vec<u8> = wvalue.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+    let status = unsafe {
+        RegSetValueExW(
+            key,
+            wname
+                .as_ref()
+                .map(|v| v.as_ptr())
+                .unwrap_or(std::ptr::null()),
+            0,
+            REG_SZ,
+            bytes.as_ptr(),
+            bytes.len() as u32,
+        )
+    };
+    if status != 0 {
+        return Err(format!("Не удалось записать значение в реестр (код {status})"));
+    }
+    Ok(())
+}
+
+fn reg_delete_value(root: HKEY, sub: &str, name: &str) {
+    let wsub = wide_str(sub);
+    let mut key: HKEY = std::ptr::null_mut();
+    let status = unsafe { RegOpenKeyExW(root, wsub.as_ptr(), 0, KEY_WRITE, &mut key) };
+    if status == 0 && !key.is_null() {
+        let wname = wide_str(name);
+        unsafe {
+            RegDeleteValueW(key, wname.as_ptr());
+            RegCloseKey(key);
+        }
+    }
+}
+
+fn reg_delete_tree(root: HKEY, sub: &str) {
+    let wsub = wide_str(sub);
+    unsafe {
+        RegDeleteTreeW(root, wsub.as_ptr());
+    }
+}
+
+fn register_verb(exe: &str, shell_root: &str, label: &str, argument: &str) -> Result<(), String> {
+    let key_path = format!(r"{shell_root}\Flyre");
+    let command_path = format!(r"{key_path}\command");
+
+    let key = reg_create(HKEY_CURRENT_USER, &key_path)?;
+    let result = reg_set_sz(key, None, label)
+        .and_then(|_| reg_set_sz(key, Some("Icon"), &format!("{exe},0")));
+    unsafe { RegCloseKey(key) };
+    result?;
+
+    let command = reg_create(HKEY_CURRENT_USER, &command_path)?;
+    let result = reg_set_sz(command, None, &format!("\"{exe}\" \"{argument}\""));
+    unsafe { RegCloseKey(command) };
+    result
+}
+
+#[tauri::command]
+fn is_default_manager() -> bool {
+    let wsub = wide_str(DIR_SHELL);
+    let wname = wide_str("");
+    let mut buffer = [0u16; 128];
+    let mut size = (buffer.len() * std::mem::size_of::<u16>()) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            wsub.as_ptr(),
+            wname.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr() as *mut core::ffi::c_void,
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return false;
+    }
+    let len = (size as usize / std::mem::size_of::<u16>()).saturating_sub(1);
+    let value = String::from_utf16_lossy(&buffer[..len.min(buffer.len())]);
+    value.trim_end_matches('\0') == "Flyre"
+}
+
+#[tauri::command]
+fn set_default_manager(enabled: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = exe.to_string_lossy().to_string();
+
+    if enabled {
+        register_verb(&exe, DIR_SHELL, "Открыть в Flyre", "%1")?;
+        register_verb(&exe, DRIVE_SHELL, "Открыть в Flyre", "%1")?;
+        register_verb(&exe, DIR_BG_SHELL, "Открыть в Flyre", "%V")?;
+
+        for shell in [DIR_SHELL, DRIVE_SHELL] {
+            let key = reg_create(HKEY_CURRENT_USER, shell)?;
+            let result = reg_set_sz(key, None, "Flyre");
+            unsafe { RegCloseKey(key) };
+            result?;
+        }
+    } else {
+        for shell in [DIR_SHELL, DRIVE_SHELL, DIR_BG_SHELL] {
+            reg_delete_tree(HKEY_CURRENT_USER, &format!(r"{shell}\Flyre"));
+        }
+        reg_delete_value(HKEY_CURRENT_USER, DIR_SHELL, "");
+        reg_delete_value(HKEY_CURRENT_USER, DRIVE_SHELL, "");
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn startup_path() -> Option<String> {
+    for arg in std::env::args().skip(1) {
+        if arg.starts_with('-') {
+            continue;
+        }
+        let path = PathBuf::from(&arg);
+        if path.is_dir() {
+            return Some(path.to_string_lossy().to_string());
+        }
+        if path.is_file() {
+            if let Some(parent) = path.parent() {
+                return Some(parent.to_string_lossy().to_string());
+            }
+        }
+    }
+    None
+}
+
 fn main() {
     tauri::Builder::default()
         .on_window_event(|window, event| {
@@ -1101,7 +1260,10 @@ fn main() {
             clipboard_read_files,
             cancel_copy,
             is_elevated,
-            relaunch_as_admin
+            relaunch_as_admin,
+            is_default_manager,
+            set_default_manager,
+            startup_path
         ])
         .run(tauri::generate_context!())
         .expect("error while running Flyre");
@@ -1322,6 +1484,58 @@ mod tests {
         clipboard_write_files_sync(&[file.to_string_lossy().to_string()], false).unwrap();
         let read = clipboard_read_files_sync();
         assert!(!read.cut);
+    }
+
+    #[test]
+    fn registry_verb_roundtrip() {
+        let root = r"Software\FlyreTest\Directory\shell";
+        register_verb(r"C:\tmp\flyre.exe", root, "Открыть в Flyre", "%1").unwrap();
+
+        let key = format!(r"{root}\Flyre\command");
+        let wsub = wide_str(&key);
+        let wname = wide_str("");
+        let mut buffer = [0u16; 512];
+        let mut size = (buffer.len() * 2) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                wsub.as_ptr(),
+                wname.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr() as *mut core::ffi::c_void,
+                &mut size,
+            )
+        };
+        assert_eq!(status, 0, "команда должна быть записана в реестр");
+        let len = (size as usize / 2).saturating_sub(1);
+        let value = String::from_utf16_lossy(&buffer[..len.min(buffer.len())]);
+        assert!(value.contains("flyre.exe"));
+        assert!(value.contains("%1"));
+
+        reg_delete_tree(HKEY_CURRENT_USER, r"Software\FlyreTest");
+
+        let mut size_after = (buffer.len() * 2) as u32;
+        let status_after = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                wsub.as_ptr(),
+                wname.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr() as *mut core::ffi::c_void,
+                &mut size_after,
+            )
+        };
+        assert_ne!(status_after, 0, "ключ должен быть удалён");
+    }
+
+    #[test]
+    fn default_manager_toggle() {
+        assert!(set_default_manager(true).is_ok());
+        assert!(is_default_manager(), "после включения действие по умолчанию — Flyre");
+        assert!(set_default_manager(false).is_ok());
+        assert!(!is_default_manager(), "после выключения действие по умолчанию сброшено");
     }
 
     #[test]

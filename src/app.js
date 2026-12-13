@@ -52,6 +52,7 @@ const state = {
   sizeQueue: [],
   sizeActive: 0,
   elevated: false,
+  isDefault: false,
   search: { query: "", active: false, results: [], generation: 0 },
 };
 
@@ -972,6 +973,36 @@ async function propertiesSelected() {
   }
 }
 
+async function toggleDefaultManager() {
+  const enabled = !!state.isDefault;
+  if (!enabled) {
+    const ok = await confirmDialog(
+      "Сделать Flyre файловым менеджером по умолчанию?",
+      "Папки и диски будут открываться в Flyre: из других программ, из «Выполнить», через контекстное меню. Запись идёт в HKCU (только для текущего пользователя), права администратора не нужны.\n\nОграничение Windows: заменить Проводник внутри его собственного окна нельзя — двойной клик по папке в Проводнике, рабочий стол и панель задач останутся проводниковскими.",
+      "Сделать по умолчанию"
+    );
+    if (!ok) return;
+  } else {
+    const ok = await confirmDialog(
+      "Вернуть Проводник по умолчанию?",
+      "Действие по умолчанию для папок и дисков станет стандартным, пункт «Открыть в Flyre» исчезнет из контекстного меню.",
+      "Вернуть Проводник"
+    );
+    if (!ok) return;
+  }
+  try {
+    await invoke("set_default_manager", { enabled: !enabled });
+    state.isDefault = !enabled;
+    toast(
+      enabled
+        ? "Проводник снова открывает папки по умолчанию"
+        : "Flyre назначен файловым менеджером по умолчанию"
+    );
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e));
+  }
+}
+
 async function relaunchAsAdmin() {
   if (state.elevated) {
     toast("Flyre уже запущен от имени администратора");
@@ -1042,8 +1073,14 @@ function openContextMenu(x, y, entry) {
     el.menu.append(
       menuItem("Вставить", "Ctrl+V", () => paste()),
       menuItem("Создать папку", "Ctrl+Shift+N", () => newFolder()),
+      menuSep(),
       menuItem("Обновить", "F5", () => refresh()),
       menuSep(),
+      menuItem(
+        state.isDefault ? "Вернуть Проводник по умолчанию" : "Сделать файловым менеджером по умолчанию",
+        "",
+        () => toggleDefaultManager()
+      ),
       menuItem("Перезапустить от администратора", "", () => relaunchAsAdmin(), state.elevated)
     );
   }
@@ -1347,6 +1384,12 @@ async function init() {
     })
     .catch(() => {});
 
+  invoke("is_default_manager")
+    .then((value) => {
+      state.isDefault = !!value;
+    })
+    .catch(() => {});
+
   const eventApi = window.__TAURI__ && window.__TAURI__.event;
   if (eventApi && eventApi.listen) {
     eventApi
@@ -1368,7 +1411,8 @@ async function init() {
     const [drives, folders] = await Promise.all([invoke("list_drives"), invoke("quick_folders")]);
     renderSidebar(drives, folders);
     const home = folders.find((f) => f.icon === "home");
-    const start = home ? home.path : drives[0]?.path;
+    const launchPath = await invoke("startup_path").catch(() => null);
+    const start = launchPath || (home ? home.path : drives[0]?.path);
     if (start) {
       await navigate(start);
     } else {
