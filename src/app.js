@@ -18,6 +18,8 @@ const SVG = {
   video: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 9l5-3v12l-5-3z"/></svg>',
   home: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 11l8-7 8 7v9H4z"/><path d="M10 20v-6h4v6"/></svg>',
   disk: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15h.01M11 15h.01"/></svg>',
+  plus: '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"><path d="M7 1.5v11M1.5 7h11"/></svg>',
+  cross: '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"><path d="M1.2 1.2l7.6 7.6M8.8 1.2l-7.6 7.6"/></svg>',
 };
 
 const CATEGORY = {
@@ -689,7 +691,7 @@ function renderTabs() {
       const close = document.createElement("button");
       close.className = "tab-close";
       close.type = "button";
-      close.textContent = "×";
+      close.innerHTML = SVG.cross;
       close.title = "Закрыть вкладку";
       close.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -1716,6 +1718,7 @@ async function init() {
   el.btnUp.innerHTML = SVG.up;
   el.btnRefresh.innerHTML = SVG.refresh;
   el.btnHidden.innerHTML = SVG.eye;
+  el.btnNewTab.innerHTML = SVG.plus;
   el.btnNewFolder.innerHTML = SVG.newFolder;
   el.btnDelete.innerHTML = SVG.trash;
 

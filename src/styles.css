@@ -46,9 +46,9 @@ button {
 
 .tabs {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 4px;
-  padding: 6px 10px 0;
+  padding: 4px 10px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
   min-height: 38px;
@@ -56,7 +56,7 @@ button {
 
 .tabs-list {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 3px;
   overflow-x: auto;
   overflow-y: hidden;
@@ -72,10 +72,11 @@ button {
   display: flex;
   align-items: center;
   gap: 6px;
+  height: 30px;
   max-width: 230px;
   min-width: 90px;
-  padding: 6px 6px 6px 12px;
-  border-radius: 8px 8px 0 0;
+  padding: 0 6px 0 12px;
+  border-radius: 0;
   color: var(--muted);
   cursor: default;
   border: 1px solid transparent;
@@ -108,13 +109,17 @@ button {
   height: 18px;
   display: grid;
   place-items: center;
+  padding: 0;
   border: none;
-  border-radius: 4px;
+  border-radius: 0;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  font-size: 14px;
-  line-height: 1;
+  line-height: 0;
+}
+
+.tab-close svg {
+  display: block;
 }
 
 .tab-close:hover {
@@ -123,17 +128,23 @@ button {
 }
 
 .tab-add {
-  width: 26px;
-  height: 26px;
-  margin-bottom: 4px;
+  width: 30px;
+  height: 30px;
+  margin: 0;
   flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: 0;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  font-size: 16px;
-  line-height: 1;
+  line-height: 0;
+}
+
+.tab-add svg {
+  display: block;
 }
 
 .tab-add:hover {
@@ -159,23 +170,18 @@ button {
 }
 
 .brand-mark {
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  background: linear-gradient(145deg, #60a5fa, #1d4ed8);
-  position: relative;
+  width: 28px;
+  height: 28px;
+  border-radius: 0;
+  background: linear-gradient(145deg, #4f8ff7, #1d4ed8);
+  display: grid;
+  place-items: center;
   box-shadow: 0 2px 8px rgba(29, 78, 216, 0.35);
+  flex: none;
 }
 
-.brand-mark::after {
-  content: "";
-  position: absolute;
-  left: 6px;
-  right: 6px;
-  top: 10px;
-  height: 9px;
-  border-radius: 3px;
-  background: rgba(255, 255, 255, 0.92);
+.brand-mark svg {
+  display: block;
 }
 
 .brand-text {
@@ -217,7 +223,7 @@ button {
   width: 100%;
   padding: 7px 8px;
   border: none;
-  border-radius: 7px;
+  border-radius: 0;
   background: transparent;
   cursor: pointer;
   text-align: left;
@@ -282,7 +288,7 @@ button {
   width: 30px;
   height: 30px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 0;
   background: transparent;
   cursor: pointer;
   flex: none;
@@ -322,7 +328,7 @@ button {
   height: 30px;
   padding: 0 10px;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: 0;
   background: var(--panel-2);
   color: var(--text);
   font: inherit;
@@ -397,7 +403,7 @@ button {
   height: var(--row-h);
   padding: 0 12px 0 10px;
   cursor: default;
-  border-radius: 6px;
+  border-radius: 0;
   margin: 1px 6px;
 }
 
@@ -450,7 +456,7 @@ button {
   height: 22px;
   padding: 0 6px;
   border: 1px solid var(--accent);
-  border-radius: 5px;
+  border-radius: 0;
   background: #0f1216;
   color: var(--text);
   font: inherit;
@@ -467,7 +473,7 @@ button {
 .ficon {
   width: 18px;
   height: 18px;
-  border-radius: 4px;
+  border-radius: 0;
   display: grid;
   place-items: center;
   font-size: 8px;
@@ -528,7 +534,7 @@ button {
 .progress-track {
   flex: 1;
   height: 6px;
-  border-radius: 4px;
+  border-radius: 0;
   background: var(--panel-3);
   overflow: hidden;
 }
@@ -536,7 +542,7 @@ button {
 .progress-fill {
   height: 100%;
   width: 0;
-  border-radius: 4px;
+  border-radius: 0;
   background: linear-gradient(90deg, #4c8dff, #7fb2ff);
   transition: width 0.15s ease;
 }
@@ -585,7 +591,7 @@ button {
 
 .badge {
   padding: 2px 8px;
-  border-radius: 20px;
+  border-radius: 0;
   border: 1px solid rgba(255, 176, 80, 0.45);
   background: rgba(255, 176, 80, 0.12);
   color: #ffc078;
@@ -637,7 +643,7 @@ button {
 
 body.dragging-over .list {
   box-shadow: inset 0 0 0 2px rgba(76, 141, 255, 0.35);
-  border-radius: 8px;
+  border-radius: 0;
 }
 
 .drag-ghost {
@@ -651,7 +657,7 @@ body.dragging-over .list {
   max-width: 340px;
   padding: 7px 12px 7px 8px;
   border: 1px solid rgba(120, 170, 255, 0.45);
-  border-radius: 9px;
+  border-radius: 0;
   background: rgba(30, 36, 47, 0.94);
   box-shadow: 0 14px 32px rgba(0, 0, 0, 0.5);
   color: var(--text);
@@ -708,7 +714,7 @@ body.dragging-over .list {
   z-index: 80;
   pointer-events: none;
   border: 2px dashed rgba(120, 170, 255, 0.75);
-  border-radius: 10px;
+  border-radius: 0;
   background: rgba(76, 141, 255, 0.08);
   opacity: 1;
   transition: opacity 0.14s ease, background 0.14s ease;
@@ -727,7 +733,7 @@ body.dragging-over .list {
   transform: translateX(-50%);
   padding: 6px 14px;
   border: 1px solid rgba(120, 170, 255, 0.4);
-  border-radius: 20px;
+  border-radius: 0;
   background: rgba(30, 36, 47, 0.94);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
   font-size: 12px;
@@ -746,7 +752,7 @@ body.dragging-over .list {
   min-width: 214px;
   padding: 5px;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 0;
   background: #20242c;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
 }
@@ -759,7 +765,7 @@ body.dragging-over .list {
   width: 100%;
   padding: 7px 9px;
   border: none;
-  border-radius: 6px;
+  border-radius: 0;
   background: transparent;
   cursor: pointer;
   text-align: left;
@@ -801,7 +807,7 @@ body.dragging-over .list {
   width: 380px;
   padding: 20px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 0;
   background: var(--panel);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
 }
@@ -830,7 +836,7 @@ body.dragging-over .list {
   height: 32px;
   padding: 0 14px;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: 0;
   background: var(--panel-3);
   cursor: pointer;
 }
@@ -884,7 +890,7 @@ body.dragging-over .list {
   height: 30px;
   padding: 0 8px;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: 0;
   background: var(--panel-2);
   color: var(--text);
   font: inherit;
@@ -930,7 +936,7 @@ body[data-theme="light"] ::-webkit-scrollbar-thumb {
   max-width: 70vw;
   padding: 10px 16px;
   border: 1px solid #5a3a3a;
-  border-radius: 9px;
+  border-radius: 0;
   background: #2a1d1f;
   color: #ffd8d8;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
@@ -948,7 +954,7 @@ body[data-theme="light"] ::-webkit-scrollbar-thumb {
 ::-webkit-scrollbar-thumb {
   background: #333a45;
   border: 3px solid transparent;
-  border-radius: 8px;
+  border-radius: 0;
   background-clip: content-box;
 }
 

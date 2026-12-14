@@ -10,7 +10,15 @@
     <div class="app">
       <aside class="sidebar">
         <div class="brand">
-          <div class="brand-mark"></div>
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20">
+              <path
+                d="M2.5 6.6A2.1 2.1 0 0 1 4.6 4.5h3.9c.63 0 1.23.26 1.67.72l.82.86h8.4a2.1 2.1 0 0 1 2.1 2.1v9.2a2.1 2.1 0 0 1-2.1 2.1H4.6a2.1 2.1 0 0 1-2.1-2.1z"
+                fill="#ffffff"
+              />
+            </svg>
+            </svg>
+          </div>
           <div class="brand-text">
             <span class="brand-name">Flyre</span>
             <span class="brand-sub">файловый менеджер</span>
@@ -23,7 +31,7 @@
       <main class="main">
         <div class="tabs">
           <div class="tabs-list" id="tabsList"></div>
-          <button class="tab-add" id="btnNewTab" title="Новая вкладка (Ctrl+T)" aria-label="Новая вкладка">+</button>
+          <button class="tab-add" id="btnNewTab" title="Новая вкладка (Ctrl+T)" aria-label="Новая вкладка"></button>
         </div>
 
         <div class="toolbar">
