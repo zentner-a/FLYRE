@@ -102,6 +102,56 @@ button {
   outline: 1px dashed rgba(76, 141, 255, 0.7);
 }
 
+.tab-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 120;
+  max-width: 240px;
+  padding: 6px 12px;
+  border: 1px solid rgba(120, 170, 255, 0.55);
+  border-radius: 0;
+  background: rgba(30, 36, 47, 0.95);
+  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.55);
+  color: var(--text);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  scale: 0.96;
+  animation: tabGhostIn 0.13s ease-out forwards;
+  will-change: left, top;
+}
+
+.tab-ghost.leaving {
+  animation: tabGhostOut 0.16s ease-in forwards;
+}
+
+@keyframes tabGhostIn {
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes tabGhostOut {
+  to {
+    opacity: 0;
+    scale: 0.92;
+  }
+}
+
+body.tab-dragging-active {
+  cursor: grabbing;
+}
+
+body.tab-dragging-active .tab,
+body.tab-dragging-active .tab * {
+  cursor: grabbing;
+}
+
 .tab-title {
   flex: 1;
   font-size: 12px;

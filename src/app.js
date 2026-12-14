@@ -934,6 +934,31 @@ function tabDropTarget(x) {
   return items.length - 1;
 }
 
+let tabGhost = null;
+
+function createTabGhost(title) {
+  const ghost = document.createElement("div");
+  ghost.className = "tab-ghost";
+  ghost.textContent = title || "Вкладка";
+  document.body.appendChild(ghost);
+  tabGhost = ghost;
+  return ghost;
+}
+
+function moveTabGhost(x, y) {
+  if (!tabGhost) return;
+  tabGhost.style.left = `${x + 12}px`;
+  tabGhost.style.top = `${y + 12}px`;
+}
+
+function destroyTabGhost() {
+  const ghost = tabGhost;
+  tabGhost = null;
+  if (!ghost) return;
+  ghost.classList.add("leaving");
+  setTimeout(() => ghost.remove(), 200);
+}
+
 function moveTabDrag(x) {
   if (!tabDrag || !tabDrag.active) return;
   const items = [...el.tabsList.querySelectorAll(".tab")];
@@ -942,11 +967,30 @@ function moveTabDrag(x) {
   if (from === -1 || target === from || items[target] === tabDrag.el) return;
   const ref = items[target];
   if (!ref) return;
+
+  const before = new Map(items.map((node) => [node, node.getBoundingClientRect().left]));
   if (from < target) {
     el.tabsList.insertBefore(tabDrag.el, ref.nextSibling);
   } else {
     el.tabsList.insertBefore(tabDrag.el, ref);
   }
+  animateTabs(before);
+}
+
+function animateTabs(before) {
+  [...el.tabsList.querySelectorAll(".tab")].forEach((node) => {
+    if (tabDrag && node === tabDrag.el) return;
+    const prev = before.get(node);
+    if (prev === undefined) return;
+    const delta = prev - node.getBoundingClientRect().left;
+    if (!delta) return;
+    node.style.transition = "none";
+    node.style.transform = `translateX(${delta}px)`;
+    requestAnimationFrame(() => {
+      node.style.transition = "transform 0.16s ease";
+      node.style.transform = "";
+    });
+  });
 }
 
 function commitTabOrder(drag) {
@@ -982,6 +1026,7 @@ async function detachTabToWindow(index) {
 document.addEventListener("mousemove", (e) => {
   if (!tabDrag) return;
   if (e.buttons === 0) {
+    destroyTabGhost();
     tabDrag = null;
     return;
   }
@@ -990,7 +1035,11 @@ document.addEventListener("mousemove", (e) => {
     if (distance < 8) return;
     tabDrag.active = true;
     tabDrag.el.classList.add("tab-dragging");
+    const title = tabDrag.el.querySelector(".tab-title");
+    createTabGhost(title ? title.textContent : "");
+    document.body.classList.add("tab-dragging-active");
   }
+  moveTabGhost(e.clientX, e.clientY);
   if (
     e.clientX < 0 ||
     e.clientY < 0 ||
@@ -999,6 +1048,8 @@ document.addEventListener("mousemove", (e) => {
   ) {
     const index = tabDrag.index;
     tabDrag.el.classList.remove("tab-dragging");
+    document.body.classList.remove("tab-dragging-active");
+    destroyTabGhost();
     tabDrag = null;
     detachTabToWindow(index);
     return;
@@ -1011,6 +1062,8 @@ document.addEventListener("mouseup", () => {
   const drag = tabDrag;
   tabDrag = null;
   drag.el.classList.remove("tab-dragging");
+  document.body.classList.remove("tab-dragging-active");
+  destroyTabGhost();
   if (!drag.active) return;
   suppressTabClick = true;
   setTimeout(() => {
