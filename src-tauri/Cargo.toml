@@ -1,6 +1,6 @@
 [package]
 name = "flyre"
-version = "0.7.0"
+version = "0.7.1"
 description = "Flyre - lightweight file manager"
 edition = "2021"
 
@@ -11,8 +11,11 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 dirs = "5"
+png = "0.17"
+base64 = "0.22"
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Gdi",
   "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_DataExchange",

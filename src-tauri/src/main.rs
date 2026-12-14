@@ -9,9 +9,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
+use base64::Engine as _;
 use serde::Serialize;
 use tauri::Emitter;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
@@ -30,8 +35,10 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::UI::Shell::{
     DragQueryFileW, ShellExecuteW, DROPFILES, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
-    FOF_NOERRORUI, FOF_SILENT, HDROP, SHFileOperationW, SHFILEOPSTRUCTW,
+    FOF_NOERRORUI, FOF_SILENT, HDROP, SHFileOperationW, SHFILEOPSTRUCTW, SHFILEINFOW, SHGFI_ICON,
+    SHGFI_LARGEICON, SHGetFileInfoW,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, DrawIconEx, DI_MASK, DI_NORMAL};
 
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
@@ -1364,6 +1371,151 @@ fn startup_path() -> Option<String> {
     None
 }
 
+const ICON_SIZE: i32 = 32;
+
+fn icon_data_url(path: &str) -> Option<String> {
+    unsafe {
+        let wpath = wide_str(path);
+        let mut info: SHFILEINFOW = std::mem::zeroed();
+        let res = SHGetFileInfoW(
+            wpath.as_ptr(),
+            0,
+            &mut info,
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        );
+        if res == 0 || info.hIcon.is_null() {
+            return None;
+        }
+        let icon = info.hIcon;
+
+        let screen = GetDC(std::ptr::null_mut());
+        let dc = CreateCompatibleDC(screen);
+        let mask_dc = CreateCompatibleDC(screen);
+
+        let mut bitmap_info: BITMAPINFO = std::mem::zeroed();
+        bitmap_info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bitmap_info.bmiHeader.biWidth = ICON_SIZE;
+        bitmap_info.bmiHeader.biHeight = -ICON_SIZE;
+        bitmap_info.bmiHeader.biPlanes = 1;
+        bitmap_info.bmiHeader.biBitCount = 32;
+        bitmap_info.bmiHeader.biCompression = BI_RGB;
+
+        let mut color_bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let color_bmp = CreateDIBSection(
+            dc,
+            &bitmap_info,
+            DIB_RGB_COLORS,
+            &mut color_bits,
+            std::ptr::null_mut(),
+            0,
+        );
+        let mut mask_bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mask_bmp = CreateDIBSection(
+            mask_dc,
+            &bitmap_info,
+            DIB_RGB_COLORS,
+            &mut mask_bits,
+            std::ptr::null_mut(),
+            0,
+        );
+
+        let result = if color_bmp.is_null() || mask_bmp.is_null() {
+            None
+        } else {
+            let old_color = SelectObject(dc, color_bmp);
+            let old_mask = SelectObject(mask_dc, mask_bmp);
+
+            DrawIconEx(
+                dc,
+                0,
+                0,
+                icon,
+                ICON_SIZE,
+                ICON_SIZE,
+                0,
+                std::ptr::null_mut(),
+                DI_NORMAL,
+            );
+            DrawIconEx(
+                mask_dc,
+                0,
+                0,
+                icon,
+                ICON_SIZE,
+                ICON_SIZE,
+                0,
+                std::ptr::null_mut(),
+                DI_MASK,
+            );
+
+            let count = (ICON_SIZE * ICON_SIZE) as usize;
+            let color = std::slice::from_raw_parts(color_bits as *const u8, count * 4);
+            let mask = std::slice::from_raw_parts(mask_bits as *const u8, count * 4);
+
+            let has_alpha = color.chunks_exact(4).any(|pixel| pixel[3] != 0);
+            let mut rgba = Vec::with_capacity(count * 4);
+            for index in 0..count {
+                let b = color[index * 4];
+                let g = color[index * 4 + 1];
+                let r = color[index * 4 + 2];
+                let alpha = if has_alpha {
+                    color[index * 4 + 3]
+                } else if mask[index * 4] == 0 {
+                    255
+                } else {
+                    0
+                };
+                rgba.extend_from_slice(&[r, g, b, alpha]);
+            }
+
+            SelectObject(dc, old_color);
+            SelectObject(mask_dc, old_mask);
+
+            let mut png_bytes: Vec<u8> = Vec::new();
+            {
+                let mut encoder =
+                    png::Encoder::new(&mut png_bytes, ICON_SIZE as u32, ICON_SIZE as u32);
+                encoder.set_color(png::ColorType::Rgba);
+                encoder.set_depth(png::BitDepth::Eight);
+                if let Ok(mut writer) = encoder.write_header() {
+                    let _ = writer.write_image_data(&rgba);
+                }
+            }
+
+            if png_bytes.is_empty() {
+                None
+            } else {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+                Some(format!("data:image/png;base64,{encoded}"))
+            }
+        };
+
+        DeleteObject(color_bmp);
+        DeleteObject(mask_bmp);
+        DeleteDC(dc);
+        DeleteDC(mask_dc);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        DestroyIcon(icon);
+        result
+    }
+}
+
+#[tauri::command]
+async fn file_icons(paths: Vec<String>) -> Result<Vec<(String, String)>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for path in paths {
+            if let Some(url) = icon_data_url(&path) {
+                out.push((path, url));
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn main() {
     tauri::Builder::default()
         .on_window_event(|window, event| {
@@ -1401,6 +1553,7 @@ fn main() {
             dir_usage,
             folder_stat,
             search_dir,
+            file_icons,
             copy_text,
             clipboard_write_files,
             clipboard_read_files,

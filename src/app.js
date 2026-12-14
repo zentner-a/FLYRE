@@ -32,6 +32,20 @@ const CATEGORY = {
   txt: ["txt", "md", "log", "ini", "cfg", "conf"],
 };
 
+const ICON_EXT = new Set([
+  "exe",
+  "lnk",
+  "msi",
+  "ico",
+  "url",
+  "com",
+  "bat",
+  "cmd",
+  "scr",
+  "appx",
+  "msix",
+]);
+
 const state = {
   path: "",
   parent: null,
@@ -56,6 +70,7 @@ const state = {
   tabs: [{ path: "", history: [], histIndex: -1, filter: "" }],
   activeTab: 0,
   settings: { showHidden: false, folderSizes: true, confirmDelete: true, theme: "dark" },
+  icons: new Map(),
   search: { query: "", active: false, results: [], generation: 0 },
 };
 
@@ -335,9 +350,18 @@ function buildRow(entry) {
     icon.className = "ficon dir";
     icon.innerHTML = '<svg width="19" height="19" viewBox="0 0 24 24"><path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h3.3c.6 0 1.2.25 1.6.7L11.4 7H19a2 2 0 0 1 2 2v1H3z" fill="#5b8dff"/><path d="M3 9.4h18v7.4a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 16.8z" fill="#8ab0ff"/></svg>';
   } else {
-    const cat = category(entry.ext);
-    icon.className = `ficon ${cat ? "t-" + cat : "t-file"}`;
-    icon.textContent = entry.ext ? entry.ext.slice(0, 3).toUpperCase() : "";
+    const cached = state.icons.get(entry.path);
+    if (cached) {
+      icon.className = "ficon app-icon";
+      const img = document.createElement("img");
+      img.src = cached;
+      img.alt = "";
+      icon.appendChild(img);
+    } else {
+      const cat = category(entry.ext);
+      icon.className = `ficon ${cat ? "t-" + cat : "t-file"}`;
+      icon.textContent = entry.ext ? entry.ext.slice(0, 3).toUpperCase() : "";
+    }
   }
   const label = document.createElement("span");
   label.className = "name-text";
@@ -423,6 +447,43 @@ function buildRow(entry) {
   return row;
 }
 
+function requestIcons(items) {
+  const need = [];
+  for (const entry of items) {
+    if (entry.is_dir || entry.is_link) continue;
+    if (!ICON_EXT.has(entry.ext)) continue;
+    if (state.icons.has(entry.path)) continue;
+    need.push(entry.path);
+    if (need.length >= 200) break;
+  }
+  if (!need.length) return;
+  invoke("file_icons", { paths: need })
+    .then((list) => {
+      for (const [path, url] of list) {
+        state.icons.set(path, url);
+        applyIcon(path);
+      }
+    })
+    .catch(() => {});
+}
+
+function applyIcon(path) {
+  const url = state.icons.get(path);
+  if (!url) return;
+  for (const row of el.list.querySelectorAll(".row")) {
+    if (row.dataset.path !== path) continue;
+    const cell = row.querySelector(".ficon");
+    if (!cell) return;
+    cell.className = "ficon app-icon";
+    cell.textContent = "";
+    const img = document.createElement("img");
+    img.src = url;
+    img.alt = "";
+    cell.appendChild(img);
+    return;
+  }
+}
+
 function renderList() {
   const items = visibleEntries();
   el.list.innerHTML = "";
@@ -441,6 +502,7 @@ function renderList() {
   }
 
   scheduleFolderSizes(state.search.active ? [] : items);
+  requestIcons(items);
   renderSortHead();
   updateStatus();
 }
@@ -1694,7 +1756,7 @@ async function init() {
     const launchPath = await invoke("startup_path").catch(() => null);
     const fallback = launchPath || (home ? home.path : drives[0]?.path);
 
-    const saved = loadTabs();
+    const saved = launchPath ? null : loadTabs();
     if (saved && saved.tabs.some((tab) => tab && tab.path)) {
       state.tabs = saved.tabs.map((tab) => ({
         path: tab.path || "",

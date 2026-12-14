@@ -492,6 +492,18 @@ button {
 .ficon.t-exe { background: #a5b0c2; }
 .ficon.t-txt { background: #c9d2e0; }
 
+.ficon.app-icon {
+  background: transparent;
+  padding: 0;
+}
+
+.ficon.app-icon img {
+  width: 18px;
+  height: 18px;
+  display: block;
+  object-fit: contain;
+}
+
 .empty {
   display: grid;
   place-items: center;
