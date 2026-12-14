@@ -507,6 +507,89 @@ async fn open_path(path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?
 }
 
+#[derive(Serialize)]
+struct PreviewData {
+    kind: String,
+    mime: String,
+    data: String,
+    truncated: bool,
+    note: Option<String>,
+}
+
+#[tauri::command]
+async fn preview_file(path: String) -> Result<PreviewData, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        const IMAGE_TYPES: &[(&str, &str)] = &[
+            ("png", "image/png"),
+            ("jpg", "image/jpeg"),
+            ("jpeg", "image/jpeg"),
+            ("gif", "image/gif"),
+            ("bmp", "image/bmp"),
+            ("webp", "image/webp"),
+            ("ico", "image/x-icon"),
+            ("svg", "image/svg+xml"),
+        ];
+        const TEXT_TYPES: &[&str] = &[
+            "txt", "md", "json", "js", "ts", "css", "html", "htm", "xml", "ini", "cfg", "conf",
+            "log", "rs", "py", "toml", "yml", "yaml", "csv", "bat", "ps1", "sh", "c", "h", "cpp",
+            "hpp", "java", "go", "sql", "gitignore", "env",
+        ];
+        const MAX_IMAGE: u64 = 24 * 1024 * 1024;
+        const TEXT_LIMIT: usize = 64 * 1024;
+
+        let meta = fs::metadata(&path).map_err(|e| e.to_string())?;
+        let ext = Path::new(&path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+
+        let none = |note: Option<&str>| PreviewData {
+            kind: "none".to_string(),
+            mime: String::new(),
+            data: String::new(),
+            truncated: false,
+            note: note.map(|n| n.to_string()),
+        };
+
+        if meta.is_dir() {
+            return Ok(none(None));
+        }
+
+        if let Some((_, mime)) = IMAGE_TYPES.iter().find(|(e, _)| *e == ext) {
+            if meta.len() <= MAX_IMAGE {
+                let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+                return Ok(PreviewData {
+                    kind: "image".to_string(),
+                    mime: (*mime).to_string(),
+                    data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                    truncated: false,
+                    note: None,
+                });
+            }
+        }
+
+        if TEXT_TYPES.contains(&ext.as_str()) {
+            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            let limit = bytes.len().min(TEXT_LIMIT);
+            let text = String::from_utf8_lossy(&bytes[..limit])
+                .trim_start_matches('\u{feff}')
+                .to_string();
+            return Ok(PreviewData {
+                kind: "text".to_string(),
+                mime: "text/plain".to_string(),
+                data: text,
+                truncated: bytes.len() > limit,
+                note: None,
+            });
+        }
+
+        Ok(none(Some("Предпросмотр для этого типа недоступен")))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /* ---------- перетаскивание файлов из окна (OLE drag source) ---------- */
 
 const S_OK_HR: i32 = 0;
@@ -1953,6 +2036,7 @@ fn main() {
             list_drives,
             quick_folders,
             open_path,
+            preview_file,
             open_with,
             show_properties,
             start_drag,

@@ -20,6 +20,7 @@ const SVG = {
   disk: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15h.01M11 15h.01"/></svg>',
   plus: '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"><path d="M7 1.5v11M1.5 7h11"/></svg>',
   cross: '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"><path d="M1.2 1.2l7.6 7.6M8.8 1.2l-7.6 7.6"/></svg>',
+  preview: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16"/><path d="M15 4v16"/></svg>',
 };
 
 const CATEGORY = {
@@ -71,7 +72,14 @@ const state = {
   isDefault: false,
   tabs: [{ path: "", history: [], histIndex: -1, filter: "" }],
   activeTab: 0,
-  settings: { showHidden: false, folderSizes: true, confirmDelete: true, theme: "dark" },
+  settings: {
+    showHidden: false,
+    folderSizes: true,
+    confirmDelete: true,
+    theme: "dark",
+    preview: false,
+    quickFolders: [],
+  },
   icons: new Map(),
   search: { query: "", active: false, results: [], generation: 0 },
 };
@@ -91,6 +99,10 @@ const el = {
   btnUp: document.getElementById("btnUp"),
   btnRefresh: document.getElementById("btnRefresh"),
   btnHidden: document.getElementById("btnHidden"),
+  btnPreview: document.getElementById("btnPreview"),
+  preview: document.getElementById("preview"),
+  previewBody: document.getElementById("previewBody"),
+  btnClosePreview: document.getElementById("btnClosePreview"),
   btnNewFolder: document.getElementById("btnNewFolder"),
   btnDelete: document.getElementById("btnDelete"),
   statusCount: document.getElementById("statusCount"),
@@ -300,11 +312,14 @@ function renderSidebar(drives, folders) {
   el.sidebar.appendChild(driveTitle);
 
   drives.forEach((d) => {
-    const meta = d.total ? formatSize(d.free) : "";
-    el.sidebar.appendChild(sideItem("drive", d.name, meta, d.path));
+    el.sidebar.appendChild(driveItem(d));
   });
 
-  if (folders.length) {
+  const custom = (state.settings.quickFolders || []).filter(
+    (item) => !folders.some((f) => samePath(f.path, item.path))
+  );
+
+  if (folders.length || custom.length) {
     const t = document.createElement("div");
     t.className = "side-title";
     t.textContent = "Быстрый доступ";
@@ -319,11 +334,86 @@ function renderSidebar(drives, folders) {
       home: "home",
     };
     folders.forEach((f) => {
-      el.sidebar.appendChild(sideItem(iconMap[f.icon] || "folder", f.name, "", f.path));
+      el.sidebar.appendChild(sideItem(iconMap[f.icon] || "folder", f.name, "", f.path, "quick"));
+    });
+    custom.forEach((f) => {
+      el.sidebar.appendChild(quickItem(f));
     });
   }
 
   markActiveSidebar();
+}
+
+function samePath(a, b) {
+  return (a || "").replace(/[\\/]+$/, "").toLowerCase() ===
+    (b || "").replace(/[\\/]+$/, "").toLowerCase();
+}
+
+function driveItem(d) {
+  const btn = document.createElement("button");
+  btn.className = "side-item with-bar";
+  btn.dataset.path = d.path;
+  const used = d.total ? Math.min(1, Math.max(0, (d.total - d.free) / d.total)) : 0;
+  const level = used >= 0.9 ? "full" : used >= 0.75 ? "warn" : "";
+  btn.innerHTML =
+    `<span class="side-row">${SVG.drive}<span class="side-name"></span><span class="side-meta"></span></span>` +
+    `<span class="side-bar"><span class="side-bar-fill ${level}" style="width:${(used * 100).toFixed(1)}%"></span></span>`;
+  btn.querySelector(".side-name").textContent = d.name;
+  btn.querySelector(".side-meta").textContent = d.total ? formatSize(d.free) : "";
+  btn.title = d.total
+    ? `${d.name}: занято ${formatSize(d.total - d.free)} из ${formatSize(d.total)} (свободно ${formatSize(d.free)})`
+    : d.name;
+  btn.addEventListener("click", () => navigate(d.path));
+  return btn;
+}
+
+function quickItem(folder) {
+  const btn = document.createElement("button");
+  btn.className = "side-item quick custom";
+  btn.dataset.path = folder.path;
+  btn.innerHTML =
+    `${SVG.folder}<span class="side-name"></span><span class="side-remove" role="button" title="Убрать из быстрого доступа"></span>`;
+  btn.querySelector(".side-name").textContent = folder.name;
+  btn.title = folder.path;
+  btn.addEventListener("click", () => navigate(folder.path));
+  const remove = btn.querySelector(".side-remove");
+  remove.innerHTML = SVG.cross;
+  remove.addEventListener("click", (e) => {
+    e.stopPropagation();
+    removeQuickFolder(folder.path);
+  });
+  return btn;
+}
+
+function addQuickFolder(path) {
+  if (!path) return;
+  const list = state.settings.quickFolders || [];
+  if (list.some((item) => samePath(item.path, path))) {
+    toast("Папка уже в быстром доступе");
+    return;
+  }
+  list.push({ name: basename(path), path });
+  state.settings.quickFolders = list;
+  saveSettings();
+  reloadSidebar();
+  toast(`Добавлено в быстрый доступ: ${basename(path)}`);
+}
+
+function removeQuickFolder(path) {
+  const list = state.settings.quickFolders || [];
+  state.settings.quickFolders = list.filter((item) => !samePath(item.path, path));
+  saveSettings();
+  reloadSidebar();
+}
+
+async function reloadSidebar() {
+  try {
+    const [drives, folders] = await Promise.all([invoke("list_drives"), invoke("quick_folders")]);
+    state.drives = drives;
+    renderSidebar(drives, folders);
+  } catch (e) {
+    toast(String(e));
+  }
 }
 
 function markActiveSidebar() {
@@ -517,6 +607,110 @@ function applySelection() {
     row.classList.toggle("cut", !!cutSet && cutSet.has(row.dataset.path));
   });
   updateStatus();
+  updatePreview();
+}
+
+/* ---------- предпросмотр ---------- */
+
+let previewToken = 0;
+
+function setPreviewVisible(visible) {
+  state.settings.preview = !!visible;
+  el.preview.classList.toggle("hidden", !state.settings.preview);
+  el.btnPreview.classList.toggle("on", state.settings.preview);
+  saveSettings();
+  updatePreview();
+}
+
+function togglePreview() {
+  setPreviewVisible(!state.settings.preview);
+}
+
+function previewMetaRow(key, value) {
+  const row = document.createElement("div");
+  row.className = "preview-meta-row";
+  const k = document.createElement("span");
+  k.className = "preview-meta-key";
+  k.textContent = key;
+  const v = document.createElement("span");
+  v.className = "preview-meta-value";
+  v.textContent = value;
+  row.append(k, v);
+  return row;
+}
+
+function renderPreview(entry, data) {
+  el.previewBody.innerHTML = "";
+
+  const name = document.createElement("div");
+  name.className = "preview-name";
+  name.textContent = entry.name;
+  el.previewBody.appendChild(name);
+
+  if (data && data.kind === "image") {
+    const img = document.createElement("img");
+    img.className = "preview-image";
+    img.alt = entry.name;
+    img.src = `data:${data.mime};base64,${data.data}`;
+    el.previewBody.appendChild(img);
+  } else if (data && data.kind === "text") {
+    const pre = document.createElement("pre");
+    pre.className = "preview-text";
+    pre.textContent = data.data;
+    el.previewBody.appendChild(pre);
+    if (data.truncated) {
+      const note = document.createElement("div");
+      note.className = "preview-empty";
+      note.textContent = "Показаны первые 64 КБ файла";
+      el.previewBody.appendChild(note);
+    }
+  }
+
+  const meta = document.createElement("div");
+  meta.className = "preview-meta";
+  meta.append(
+    previewMetaRow("Тип", entry.is_dir ? "Папка" : entry.ext ? `${entry.ext.toUpperCase()}-файл` : "Файл"),
+    previewMetaRow("Размер", entry.is_dir ? "—" : formatSize(entry.size)),
+    previewMetaRow("Изменён", formatDate(entry.modified) || "—")
+  );
+  if (data && data.note) meta.appendChild(previewMetaRow("Примечание", data.note));
+  el.previewBody.appendChild(meta);
+}
+
+async function updatePreview() {
+  if (!state.settings.preview) return;
+  const token = ++previewToken;
+  const items = selectedEntries();
+
+  if (items.length !== 1) {
+    el.previewBody.innerHTML = "";
+    const empty = document.createElement("div");
+    empty.className = "preview-empty";
+    empty.textContent = items.length ? "Выбрано несколько объектов" : "Ничего не выбрано";
+    el.previewBody.appendChild(empty);
+    return;
+  }
+
+  const entry = items[0];
+  el.previewBody.innerHTML = "";
+  const loading = document.createElement("div");
+  loading.className = "preview-empty";
+  loading.textContent = "Загрузка…";
+  el.previewBody.appendChild(loading);
+
+  if (entry.is_dir) {
+    renderPreview(entry, { kind: "none" });
+    return;
+  }
+
+  try {
+    const data = await invoke("preview_file", { path: entry.path });
+    if (token !== previewToken) return;
+    renderPreview(entry, data);
+  } catch (e) {
+    if (token !== previewToken) return;
+    renderPreview(entry, { kind: "none", note: String(e) });
+  }
 }
 
 function renderSortHead() {
@@ -578,6 +772,9 @@ function applySettings() {
   state.showHidden = !!state.settings.showHidden;
   document.body.dataset.theme = state.settings.theme === "light" ? "light" : "dark";
   el.btnHidden.classList.toggle("on", state.showHidden);
+  if (!Array.isArray(state.settings.quickFolders)) state.settings.quickFolders = [];
+  el.preview.classList.toggle("hidden", !state.settings.preview);
+  el.btnPreview.classList.toggle("on", !!state.settings.preview);
 }
 
 function openSettings() {
@@ -839,6 +1036,8 @@ async function refresh(options = {}) {
     renderList();
     el.list.scrollTop = scroll;
     updateDiskUsage();
+    updatePreview();
+    reloadSidebar();
   } catch (err) {
     if (!silent) handleListError(err);
   }
@@ -1360,11 +1559,16 @@ function openContextMenu(x, y, entry) {
   if (hasSelection) {
     const first = single ? selectedEntries()[0] : null;
     const isDir = first ? first.is_dir : false;
+    const inQuick =
+      isDir && (state.settings.quickFolders || []).some((f) => samePath(f.path, first.path));
     el.menu.append(
       menuItem("Открыть", "Enter", () => openSelected()),
       menuItem("Открыть с помощью…", "", () => openWithSelected(), !single || isDir),
       menuItem("Показать в Проводнике", "", () => revealSelected()),
       menuItem("Свойства", "Alt+Enter", () => propertiesSelected()),
+      menuSep(),
+      menuItem("Добавить в быстрый доступ", "", () => addQuickFolder(first.path), !single || !isDir || inQuick),
+      menuItem("Убрать из быстрого доступа", "", () => removeQuickFolder(first.path), !inQuick),
       menuSep(),
       menuItem("Копировать", "Ctrl+C", () => copySelection(false)),
       menuItem("Вырезать", "Ctrl+X", () => copySelection(true)),
@@ -1380,6 +1584,9 @@ function openContextMenu(x, y, entry) {
     el.menu.append(
       menuItem("Вставить", "Ctrl+V", () => paste()),
       menuItem("Создать папку", "Ctrl+Shift+N", () => newFolder()),
+      menuItem("Добавить текущую папку в быстрый доступ", "", () =>
+        addQuickFolder(state.path)
+      ),
       menuItem("Отменить последнее действие", "Ctrl+Z", () => undoLast()),
       menuItem("Обновить", "F5", () => refresh()),
       menuSep(),
@@ -1447,6 +1654,9 @@ el.btnHidden.addEventListener("click", async () => {
 });
 
 el.btnNewFolder.addEventListener("click", newFolder);
+
+el.btnPreview.addEventListener("click", togglePreview);
+el.btnClosePreview.addEventListener("click", () => setPreviewVisible(false));
 
 el.btnDelete.addEventListener("click", () => {
   if (state.selected.size) deleteSelection();
@@ -1634,6 +1844,12 @@ document.addEventListener("keydown", (e) => {
 
   if (typing) return;
 
+  if (e.key === " ") {
+    e.preventDefault();
+    togglePreview();
+    return;
+  }
+
   if (e.ctrlKey && e.key === "Tab") {
     e.preventDefault();
     const count = state.tabs.length;
@@ -1746,6 +1962,8 @@ async function init() {
   el.btnUp.innerHTML = SVG.up;
   el.btnRefresh.innerHTML = SVG.refresh;
   el.btnHidden.innerHTML = SVG.eye;
+  el.btnPreview.innerHTML = SVG.preview;
+  el.btnClosePreview.innerHTML = SVG.cross;
   el.btnNewTab.innerHTML = SVG.plus;
   el.btnNewFolder.innerHTML = SVG.newFolder;
   el.btnDelete.innerHTML = SVG.trash;
