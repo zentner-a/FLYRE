@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::ffi::OsStr;
+use std::ffi::{c_void, OsStr};
 use std::fs;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -12,7 +12,7 @@ use std::time::UNIX_EPOCH;
 use base64::Engine as _;
 use serde::Serialize;
 use tauri::Emitter;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, HGLOBAL, POINT, HANDLE};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
@@ -30,7 +30,12 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::System::Com::{
-    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, DATADIR_GET,
+    FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
+};
+use windows_sys::Win32::System::Ole::{
+    DoDragDrop, OleInitialize, OleUninitialize, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE,
+    DROPEFFECT_NONE,
 };
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW,
@@ -40,7 +45,7 @@ use windows_sys::Win32::UI::Shell::{
     DragQueryFileW, ShellExecuteW, DROPFILES, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
     FOF_NOERRORUI, FOF_SILENT, HDROP, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO,
     SHFileOperationW, SHFILEOPSTRUCTW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW,
-    SHObjectProperties, SHOpenWithDialog, SHOP_FILEPATH,
+    SHObjectProperties, SHOpenWithDialog, SHOP_FILEPATH, SHCreateStdEnumFmtEtc,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, DrawIconEx, DI_MASK, DI_NORMAL};
 
@@ -498,6 +503,368 @@ fn quick_folders() -> Vec<QuickFolder> {
 #[tauri::command]
 async fn open_path(path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || run_shell_verb(&path, "open"))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/* ---------- перетаскивание файлов из окна (OLE drag source) ---------- */
+
+const S_OK_HR: i32 = 0;
+const E_NOTIMPL_HR: i32 = 0x8000_4001u32 as i32;
+const E_NOINTERFACE_HR: i32 = 0x8000_4002u32 as i32;
+const DV_E_FORMATETC_HR: i32 = 0x8004_0064u32 as i32;
+const OLE_E_ADVISENOTSUPPORTED_HR: i32 = 0x8004_0003u32 as i32;
+const DRAGDROP_S_DROP_HR: i32 = 0x0004_0100;
+const DRAGDROP_S_CANCEL_HR: i32 = 0x0004_0101;
+const DRAGDROP_S_USEDEFAULTCURSORS_HR: i32 = 0x0004_0102;
+const CF_HDROP_FMT: u16 = 15;
+const MK_MOUSE_BUTTONS: u32 = 0x0001 | 0x0002 | 0x0010;
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Guid {
+    d1: u32,
+    d2: u16,
+    d3: u16,
+    d4: [u8; 8],
+}
+
+const IID_IUNKNOWN: Guid = Guid { d1: 0, d2: 0, d3: 0, d4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46] };
+const IID_IDATAOBJECT: Guid = Guid { d1: 0x010E, d2: 0, d3: 0, d4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46] };
+const IID_IDROPSOURCE: Guid = Guid { d1: 0x0121, d2: 0, d3: 0, d4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46] };
+
+type QueryInterfaceFn = unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32;
+type AddRefFn = unsafe extern "system" fn(*mut c_void) -> u32;
+type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
+
+#[repr(C)]
+struct DataObjectVtbl {
+    query_interface: QueryInterfaceFn,
+    add_ref: AddRefFn,
+    release: ReleaseFn,
+    get_data: unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut STGMEDIUM) -> i32,
+    get_data_here: unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut STGMEDIUM) -> i32,
+    query_get_data: unsafe extern "system" fn(*mut c_void, *const FORMATETC) -> i32,
+    get_canonical_format_etc:
+        unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut FORMATETC) -> i32,
+    set_data: unsafe extern "system" fn(*mut c_void, *const FORMATETC, *const STGMEDIUM, i32) -> i32,
+    enum_format_etc: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32,
+    d_advise: unsafe extern "system" fn(*mut c_void, *const FORMATETC, u32, *mut c_void, *mut u32) -> i32,
+    d_unadvise: unsafe extern "system" fn(*mut c_void, u32) -> i32,
+    enum_d_advise: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32,
+}
+
+#[repr(C)]
+struct DropSourceVtbl {
+    query_interface: QueryInterfaceFn,
+    add_ref: AddRefFn,
+    release: ReleaseFn,
+    query_continue_drag: unsafe extern "system" fn(*mut c_void, i32, u32) -> i32,
+    give_feedback: unsafe extern "system" fn(*mut c_void, u32) -> i32,
+}
+
+#[repr(C)]
+struct FileDataObject {
+    vtbl: *const DataObjectVtbl,
+    refs: u32,
+    files: Vec<u16>,
+}
+
+#[repr(C)]
+struct FileDropSource {
+    vtbl: *const DropSourceVtbl,
+    refs: u32,
+}
+
+unsafe extern "system" fn unk_query_interface(
+    this: *mut c_void,
+    riid: *const Guid,
+    out: *mut *mut c_void,
+    iid: &Guid,
+) -> i32 {
+    if riid.is_null() || out.is_null() {
+        return E_NOINTERFACE_HR;
+    }
+    let requested = *riid;
+    if requested == IID_IUNKNOWN || requested == *iid {
+        *out = this;
+        let vtbl = *(this as *mut *const usize);
+        let add_ref: AddRefFn = std::mem::transmute(*vtbl.add(1));
+        add_ref(this);
+        return S_OK_HR;
+    }
+    *out = std::ptr::null_mut();
+    E_NOINTERFACE_HR
+}
+
+unsafe extern "system" fn data_query_interface(
+    this: *mut c_void,
+    riid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    unk_query_interface(this, riid, out, &IID_IDATAOBJECT)
+}
+
+unsafe extern "system" fn source_query_interface(
+    this: *mut c_void,
+    riid: *const Guid,
+    out: *mut *mut c_void,
+) -> i32 {
+    unk_query_interface(this, riid, out, &IID_IDROPSOURCE)
+}
+
+unsafe extern "system" fn data_add_ref(this: *mut c_void) -> u32 {
+    let obj = this as *mut FileDataObject;
+    (*obj).refs += 1;
+    (*obj).refs
+}
+
+unsafe extern "system" fn data_release(this: *mut c_void) -> u32 {
+    let obj = this as *mut FileDataObject;
+    (*obj).refs -= 1;
+    let left = (*obj).refs;
+    if left == 0 {
+        drop(Box::from_raw(obj));
+    }
+    left
+}
+
+unsafe extern "system" fn source_add_ref(this: *mut c_void) -> u32 {
+    let obj = this as *mut FileDropSource;
+    (*obj).refs += 1;
+    (*obj).refs
+}
+
+unsafe extern "system" fn source_release(this: *mut c_void) -> u32 {
+    let obj = this as *mut FileDropSource;
+    (*obj).refs -= 1;
+    let left = (*obj).refs;
+    if left == 0 {
+        drop(Box::from_raw(obj));
+    }
+    left
+}
+
+fn format_etc() -> FORMATETC {
+    FORMATETC {
+        cfFormat: CF_HDROP_FMT,
+        ptd: std::ptr::null_mut(),
+        dwAspect: 1,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL as u32,
+    }
+}
+
+unsafe fn matches_format(fmt: *const FORMATETC) -> bool {
+    if fmt.is_null() {
+        return false;
+    }
+    (*fmt).cfFormat == CF_HDROP_FMT && ((*fmt).tymed & TYMED_HGLOBAL as u32) != 0
+}
+
+unsafe fn build_hdrop(files: &[u16]) -> HGLOBAL {
+    let header = std::mem::size_of::<DROPFILES>();
+    let bytes = header + files.len() * 2;
+    let handle = GlobalAlloc(GMEM_MOVEABLE as u32, bytes);
+    if handle.is_null() {
+        return handle;
+    }
+    let ptr = GlobalLock(handle) as *mut u8;
+    if ptr.is_null() {
+        return std::ptr::null_mut();
+    }
+    let drop_files = DROPFILES {
+        pFiles: header as u32,
+        pt: POINT { x: 0, y: 0 },
+        fNC: 1,
+        fWide: 1,
+    };
+    std::ptr::write(ptr as *mut DROPFILES, drop_files);
+    std::ptr::copy_nonoverlapping(
+        files.as_ptr() as *const u8,
+        ptr.add(header),
+        files.len() * 2,
+    );
+    GlobalUnlock(handle);
+    handle
+}
+
+unsafe extern "system" fn data_get_data(
+    this: *mut c_void,
+    fmt: *const FORMATETC,
+    medium: *mut STGMEDIUM,
+) -> i32 {
+    if medium.is_null() || !matches_format(fmt) {
+        return DV_E_FORMATETC_HR;
+    }
+    let obj = this as *mut FileDataObject;
+    let handle = build_hdrop(&(*obj).files);
+    if handle.is_null() {
+        return E_NOTIMPL_HR;
+    }
+    (*medium).tymed = TYMED_HGLOBAL as u32;
+    (*medium).u = STGMEDIUM_0 { hGlobal: handle };
+    (*medium).pUnkForRelease = std::ptr::null_mut();
+    S_OK_HR
+}
+
+unsafe extern "system" fn data_get_data_here(
+    _this: *mut c_void,
+    _fmt: *const FORMATETC,
+    _medium: *mut STGMEDIUM,
+) -> i32 {
+    E_NOTIMPL_HR
+}
+
+unsafe extern "system" fn data_query_get_data(_this: *mut c_void, fmt: *const FORMATETC) -> i32 {
+    if matches_format(fmt) {
+        S_OK_HR
+    } else {
+        DV_E_FORMATETC_HR
+    }
+}
+
+unsafe extern "system" fn data_get_canonical_format_etc(
+    _this: *mut c_void,
+    _fmt: *const FORMATETC,
+    _out: *mut FORMATETC,
+) -> i32 {
+    E_NOTIMPL_HR
+}
+
+unsafe extern "system" fn data_set_data(
+    _this: *mut c_void,
+    _fmt: *const FORMATETC,
+    _medium: *const STGMEDIUM,
+    _release: i32,
+) -> i32 {
+    E_NOTIMPL_HR
+}
+
+unsafe extern "system" fn data_enum_format_etc(
+    _this: *mut c_void,
+    direction: u32,
+    out: *mut *mut c_void,
+) -> i32 {
+    if direction != DATADIR_GET as u32 || out.is_null() {
+        return E_NOTIMPL_HR;
+    }
+    let fmt = format_etc();
+    SHCreateStdEnumFmtEtc(1, &fmt, out)
+}
+
+unsafe extern "system" fn data_d_advise(
+    _this: *mut c_void,
+    _fmt: *const FORMATETC,
+    _aspect: u32,
+    _sink: *mut c_void,
+    _connection: *mut u32,
+) -> i32 {
+    OLE_E_ADVISENOTSUPPORTED_HR
+}
+
+unsafe extern "system" fn data_d_unadvise(_this: *mut c_void, _connection: u32) -> i32 {
+    OLE_E_ADVISENOTSUPPORTED_HR
+}
+
+unsafe extern "system" fn data_enum_d_advise(
+    _this: *mut c_void,
+    _out: *mut *mut c_void,
+) -> i32 {
+    OLE_E_ADVISENOTSUPPORTED_HR
+}
+
+unsafe extern "system" fn source_query_continue_drag(
+    _this: *mut c_void,
+    escape_pressed: i32,
+    key_state: u32,
+) -> i32 {
+    if escape_pressed != 0 {
+        return DRAGDROP_S_CANCEL_HR;
+    }
+    if key_state & MK_MOUSE_BUTTONS == 0 {
+        return DRAGDROP_S_DROP_HR;
+    }
+    S_OK_HR
+}
+
+unsafe extern "system" fn source_give_feedback(_this: *mut c_void, _effect: u32) -> i32 {
+    DRAGDROP_S_USEDEFAULTCURSORS_HR
+}
+
+static DATA_VTBL: DataObjectVtbl = DataObjectVtbl {
+    query_interface: data_query_interface,
+    add_ref: data_add_ref,
+    release: data_release,
+    get_data: data_get_data,
+    get_data_here: data_get_data_here,
+    query_get_data: data_query_get_data,
+    get_canonical_format_etc: data_get_canonical_format_etc,
+    set_data: data_set_data,
+    enum_format_etc: data_enum_format_etc,
+    d_advise: data_d_advise,
+    d_unadvise: data_d_unadvise,
+    enum_d_advise: data_enum_d_advise,
+};
+
+static SOURCE_VTBL: DropSourceVtbl = DropSourceVtbl {
+    query_interface: source_query_interface,
+    add_ref: source_add_ref,
+    release: source_release,
+    query_continue_drag: source_query_continue_drag,
+    give_feedback: source_give_feedback,
+};
+
+fn drag_files(paths: &[String]) -> Result<(), String> {
+    let mut files: Vec<u16> = Vec::new();
+    for path in paths {
+        files.extend(OsStr::new(path).encode_wide());
+        files.push(0);
+    }
+    files.push(0);
+
+    unsafe {
+        let ole = OleInitialize(std::ptr::null_mut());
+        let data = Box::into_raw(Box::new(FileDataObject {
+            vtbl: &DATA_VTBL,
+            refs: 1,
+            files,
+        }));
+        let source = Box::into_raw(Box::new(FileDropSource {
+            vtbl: &SOURCE_VTBL,
+            refs: 1,
+        }));
+        let mut effect: DROPEFFECT = DROPEFFECT_NONE;
+        let hr = DoDragDrop(
+            data as *mut c_void,
+            source as *mut c_void,
+            DROPEFFECT_COPY | DROPEFFECT_MOVE,
+            &mut effect,
+        );
+        data_release(data as *mut c_void);
+        source_release(source as *mut c_void);
+        if ole >= 0 {
+            OleUninitialize();
+        }
+        if hr < 0 {
+            return Err("Не удалось начать перетаскивание".to_string());
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn start_drag(app: tauri::AppHandle, paths: Vec<String>) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    app.run_on_main_thread(move || {
+        let result = drag_files(&paths);
+        let _ = tx.send(result);
+    })
+    .map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || rx.recv().unwrap_or_else(|e| Err(e.to_string())))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1588,6 +1955,7 @@ fn main() {
             open_path,
             open_with,
             show_properties,
+            start_drag,
             reveal_path,
             copy_paths,
             delete_paths,

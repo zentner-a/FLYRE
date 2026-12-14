@@ -1007,6 +1007,21 @@ function clearDropHints() {
   document.body.classList.remove("dragging-over");
 }
 
+let nativeDragBusy = false;
+
+async function startNativeDrag(paths) {
+  if (nativeDragBusy) return;
+  nativeDragBusy = true;
+  try {
+    await invoke("start_drag", { paths });
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e));
+  } finally {
+    nativeDragBusy = false;
+    refresh();
+  }
+}
+
 let dragGhost = null;
 
 function ghostBadge(entry) {
@@ -1041,7 +1056,7 @@ function createDragGhost(paths) {
   name.textContent = items.length > 1 ? `${items.length} объектов` : items[0] ? items[0].name : "Перетаскивание";
   const hint = document.createElement("span");
   hint.className = "ghost-hint";
-  hint.textContent = "Shift — переместить";
+  hint.textContent = "перемещение · Ctrl — копировать";
   text.append(name, hint);
   ghost.appendChild(text);
 
@@ -1536,6 +1551,19 @@ document.addEventListener("mousemove", (e) => {
     document.body.classList.add("dragging-over");
     createDragGhost([...state.selected]);
   }
+  if (
+    e.clientX < 0 ||
+    e.clientY < 0 ||
+    e.clientX >= window.innerWidth - 1 ||
+    e.clientY >= window.innerHeight - 1
+  ) {
+    const paths = [...state.selected];
+    pointerDrag = null;
+    endDragGhost(false);
+    clearDropHints();
+    if (paths.length) startNativeDrag(paths);
+    return;
+  }
   moveDragGhost(e.clientX, e.clientY);
   el.list.querySelectorAll(".drop-target").forEach((r) => r.classList.remove("drop-target"));
   const row = rowAtPoint(e.clientX, e.clientY);
@@ -1560,7 +1588,7 @@ document.addEventListener("mouseup", async (e) => {
   if (!target || !target.is_dir || paths.includes(target.path)) return;
   row.classList.add("drop-done");
   setTimeout(() => row.classList.remove("drop-done"), 600);
-  await transferPaths(paths, target.path, e.shiftKey);
+  await transferPaths(paths, target.path, !e.ctrlKey);
 });
 
 el.list.addEventListener("contextmenu", (e) => {
