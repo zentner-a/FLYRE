@@ -29,14 +29,18 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Com::{
+    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW,
     RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_SZ, RRF_RT_REG_SZ,
 };
 use windows_sys::Win32::UI::Shell::{
     DragQueryFileW, ShellExecuteW, DROPFILES, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
-    FOF_NOERRORUI, FOF_SILENT, HDROP, SHFileOperationW, SHFILEOPSTRUCTW, SHFILEINFOW, SHGFI_ICON,
-    SHGFI_LARGEICON, SHGetFileInfoW,
+    FOF_NOERRORUI, FOF_SILENT, HDROP, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO,
+    SHFileOperationW, SHFILEOPSTRUCTW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW,
+    SHObjectProperties, SHOpenWithDialog, SHOP_FILEPATH,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, DrawIconEx, DI_MASK, DI_NORMAL};
 
@@ -519,16 +523,55 @@ fn run_shell_verb(path: &str, verb: &str) -> Result<(), String> {
 
 #[tauri::command]
 async fn open_with(path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || run_shell_verb(&path, "openas"))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let wpath = wide_str(&path);
+        let info = OPENASINFO {
+            pcszFile: wpath.as_ptr(),
+            pcszClass: std::ptr::null(),
+            oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC,
+        };
+        let hr = unsafe {
+            let init = CoInitializeEx(
+                std::ptr::null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+            );
+            let hr = SHOpenWithDialog(std::ptr::null_mut(), &info);
+            if init >= 0 {
+                CoUninitialize();
+            }
+            hr
+        };
+        if hr == 0x8007_04C7u32 as i32 {
+            return Ok(());
+        }
+        if hr < 0 {
+            return Err(format!("Не удалось открыть «{path}» с помощью"));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn show_properties(path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || run_shell_verb(&path, "properties"))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let wpath = wide_str(&path);
+        let ok = unsafe {
+            SHObjectProperties(
+                std::ptr::null_mut(),
+                SHOP_FILEPATH as u32,
+                wpath.as_ptr(),
+                std::ptr::null(),
+            )
+        };
+        if ok == 0 {
+            return Err(format!("Не удалось показать свойства «{path}»"));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn is_elevated_now() -> bool {
