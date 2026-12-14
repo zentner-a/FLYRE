@@ -1846,6 +1846,20 @@ fn set_default_manager(enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn open_new_window(path: Option<String>) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut command = std::process::Command::new(exe);
+    if let Some(target) = path {
+        let target = target.trim().to_string();
+        if !target.is_empty() && Path::new(&target).is_dir() {
+            command.arg(target);
+        }
+    }
+    command.spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
 fn startup_path() -> Option<String> {
     for arg in std::env::args().skip(1) {
         if arg.starts_with('-') {
@@ -2058,7 +2072,8 @@ fn main() {
             relaunch_as_admin,
             is_default_manager,
             set_default_manager,
-            startup_path
+            startup_path,
+            open_new_window
         ])
         .run(tauri::generate_context!())
         .expect("error while running Flyre");

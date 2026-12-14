@@ -897,16 +897,127 @@ function renderTabs() {
       item.appendChild(close);
     }
 
-    item.addEventListener("click", () => switchTab(index));
+    item.addEventListener("click", () => {
+      if (suppressTabClick) return;
+      switchTab(index);
+    });
     item.addEventListener("auxclick", (e) => {
       if (e.button === 1) {
         e.preventDefault();
         closeTab(index);
       }
     });
+    item.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      if (e.target.classList.contains("tab-close")) return;
+      tabDrag = {
+        index,
+        el: item,
+        startX: e.clientX,
+        startY: e.clientY,
+        active: false,
+      };
+    });
     el.tabsList.appendChild(item);
   });
 }
+
+let tabDrag = null;
+let suppressTabClick = false;
+
+function tabDropTarget(x) {
+  const items = [...el.tabsList.querySelectorAll(".tab")];
+  for (let i = 0; i < items.length; i++) {
+    const rect = items[i].getBoundingClientRect();
+    if (x < rect.left + rect.width / 2) return i;
+  }
+  return items.length - 1;
+}
+
+function moveTabDrag(x) {
+  if (!tabDrag || !tabDrag.active) return;
+  const items = [...el.tabsList.querySelectorAll(".tab")];
+  const from = items.indexOf(tabDrag.el);
+  const target = tabDropTarget(x);
+  if (from === -1 || target === from || items[target] === tabDrag.el) return;
+  const ref = items[target];
+  if (!ref) return;
+  if (from < target) {
+    el.tabsList.insertBefore(tabDrag.el, ref.nextSibling);
+  } else {
+    el.tabsList.insertBefore(tabDrag.el, ref);
+  }
+}
+
+function commitTabOrder(drag) {
+  if (!drag) return;
+  const items = [...el.tabsList.querySelectorAll(".tab")];
+  const newIndex = items.indexOf(drag.el);
+  const from = drag.index;
+  if (newIndex === -1 || newIndex === from) {
+    renderTabs();
+    return;
+  }
+  const active = state.tabs[state.activeTab];
+  const [tab] = state.tabs.splice(from, 1);
+  state.tabs.splice(newIndex, 0, tab);
+  state.activeTab = Math.max(0, state.tabs.indexOf(active));
+  renderTabs();
+  persistTabs();
+}
+
+async function detachTabToWindow(index) {
+  const tab = state.tabs[index];
+  if (!tab) return;
+  try {
+    await invoke("open_new_window", { path: tab.path || null });
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e));
+    return;
+  }
+  if (state.tabs.length > 1) await closeTab(index);
+  else toast("Вкладка открыта в новом окне");
+}
+
+document.addEventListener("mousemove", (e) => {
+  if (!tabDrag) return;
+  if (e.buttons === 0) {
+    tabDrag = null;
+    return;
+  }
+  if (!tabDrag.active) {
+    const distance = Math.hypot(e.clientX - tabDrag.startX, e.clientY - tabDrag.startY);
+    if (distance < 8) return;
+    tabDrag.active = true;
+    tabDrag.el.classList.add("tab-dragging");
+  }
+  if (
+    e.clientX < 0 ||
+    e.clientY < 0 ||
+    e.clientX >= window.innerWidth - 1 ||
+    e.clientY >= window.innerHeight - 1
+  ) {
+    const index = tabDrag.index;
+    tabDrag.el.classList.remove("tab-dragging");
+    tabDrag = null;
+    detachTabToWindow(index);
+    return;
+  }
+  moveTabDrag(e.clientX);
+});
+
+document.addEventListener("mouseup", () => {
+  if (!tabDrag) return;
+  const drag = tabDrag;
+  tabDrag = null;
+  drag.el.classList.remove("tab-dragging");
+  if (!drag.active) return;
+  suppressTabClick = true;
+  setTimeout(() => {
+    suppressTabClick = false;
+  }, 300);
+  commitTabOrder(drag);
+});
 
 async function switchTab(index) {
   if (index === state.activeTab || !state.tabs[index]) return;
