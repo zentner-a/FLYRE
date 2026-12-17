@@ -1,6 +1,6 @@
 [package]
 name = "flyre"
-version = "0.7.7"
+version = "0.7.9"
 description = "Flyre - lightweight file manager"
 edition = "2021"
 

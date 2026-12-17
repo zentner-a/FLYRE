@@ -132,6 +132,14 @@ const el = {
   dialogText: document.getElementById("dialogText"),
   dialogOk: document.getElementById("dialogOk"),
   dialogCancel: document.getElementById("dialogCancel"),
+  conflictOverlay: document.getElementById("conflictOverlay"),
+  conflictTitle: document.getElementById("conflictTitle"),
+  conflictText: document.getElementById("conflictText"),
+  conflictApplyAllWrap: document.getElementById("conflictApplyAllWrap"),
+  conflictApplyAll: document.getElementById("conflictApplyAll"),
+  conflictCancel: document.getElementById("conflictCancel"),
+  conflictSkip: document.getElementById("conflictSkip"),
+  conflictReplace: document.getElementById("conflictReplace"),
   toast: document.getElementById("toast"),
 };
 
@@ -197,6 +205,65 @@ function confirmDialog(title, text, okLabel = "Удалить") {
       if (e.target === el.overlay) done(false);
     };
   });
+}
+
+function conflictDialog(info, remaining, dest) {
+  return new Promise((resolve) => {
+    const existingKind = info.target_is_dir ? "папка" : "файл";
+    el.conflictTitle.textContent = info.target_is_dir ? "Папка уже существует" : "Файл уже существует";
+    let question;
+    if (info.target_is_dir && info.is_dir) {
+      question = "Заменить её содержимое?";
+    } else if (!info.target_is_dir && !info.is_dir) {
+      question = "Заменить его?";
+    } else if (info.is_dir) {
+      question = "Заменить его папкой?";
+    } else {
+      question = "Заменить её файлом?";
+    }
+    el.conflictText.textContent = `В папке «${basename(dest)}» уже существует ${existingKind} «${info.name}». ${question}`;
+    const showApplyAll = remaining > 0;
+    el.conflictApplyAllWrap.classList.toggle("hidden", !showApplyAll);
+    el.conflictApplyAll.checked = false;
+    el.conflictOverlay.classList.remove("hidden");
+
+    const done = (value) => {
+      el.conflictOverlay.classList.add("hidden");
+      el.conflictReplace.onclick = null;
+      el.conflictSkip.onclick = null;
+      el.conflictCancel.onclick = null;
+      el.conflictOverlay.onclick = null;
+      resolve(value);
+    };
+    el.conflictReplace.onclick = () =>
+      done({ action: "replace", all: showApplyAll && el.conflictApplyAll.checked });
+    el.conflictSkip.onclick = () =>
+      done({ action: "skip", all: showApplyAll && el.conflictApplyAll.checked });
+    el.conflictCancel.onclick = () => done({ action: "cancel" });
+    el.conflictOverlay.onclick = (e) => {
+      if (e.target === el.conflictOverlay) done({ action: "cancel" });
+    };
+  });
+}
+
+async function resolveConflicts(paths, dest) {
+  const conflicts = await invoke("find_conflicts", { paths, dest });
+  if (!conflicts.length) return [];
+  const replace = [];
+  let applyAll = null;
+  for (let i = 0; i < conflicts.length; i++) {
+    const info = conflicts[i];
+    if (applyAll === "replace") {
+      replace.push(info.source);
+      continue;
+    }
+    if (applyAll === "skip") continue;
+    const answer = await conflictDialog(info, conflicts.length - i - 1, dest);
+    if (answer.action === "cancel") return null;
+    if (answer.action === "replace") replace.push(info.source);
+    if (answer.all) applyAll = answer.action;
+  }
+  return replace;
 }
 
 function entryByPath(p) {
@@ -1369,19 +1436,33 @@ async function paste() {
   }
   const dest = state.path;
   enqueueOperation(cut ? "Перемещение" : "Копирование", async () => {
-    const count = await invoke("copy_paths", { paths, dest, cut });
+    const replace = await resolveConflicts(paths, dest);
+    if (replace === null) {
+      toast(`${cut ? "Перемещение" : "Копирование"} отменено`);
+      return;
+    }
+    const count = await invoke("copy_paths", { paths, dest, cut, replace });
     if (cut) state.clipboard = null;
     await refresh();
-    toast(`${cut ? "Перемещено" : "Скопировано"}: ${count} эл.`);
+    const skipped = paths.length - count;
+    const skippedText = skipped > 0 ? ` · пропущено: ${skipped}` : "";
+    toast(`${cut ? "Перемещено" : "Скопировано"}: ${count} эл.${skippedText}`);
   });
 }
 
 async function transferPaths(paths, dest, move) {
   if (!paths || !paths.length || !dest) return;
   enqueueOperation(move ? "Перемещение" : "Копирование", async () => {
-    const count = await invoke("copy_paths", { paths, dest, cut: !!move });
+    const replace = await resolveConflicts(paths, dest);
+    if (replace === null) {
+      toast(`${move ? "Перемещение" : "Копирование"} отменено`);
+      return;
+    }
+    const count = await invoke("copy_paths", { paths, dest, cut: !!move, replace });
     await refresh();
-    toast(`${move ? "Перемещено" : "Скопировано"}: ${count} эл.`);
+    const skipped = paths.length - count;
+    const skippedText = skipped > 0 ? ` · пропущено: ${skipped}` : "";
+    toast(`${move ? "Перемещено" : "Скопировано"}: ${count} эл.${skippedText}`);
   });
 }
 
@@ -2093,6 +2174,14 @@ document.addEventListener("mousedown", (e) => {
 document.addEventListener("keydown", (e) => {
   const typing =
     e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable;
+
+  if (!el.conflictOverlay.classList.contains("hidden")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      el.conflictCancel.click();
+    }
+    return;
+  }
 
   if (e.key === "Escape") {
     if (!el.menu.classList.contains("hidden")) {

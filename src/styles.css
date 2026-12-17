@@ -1183,6 +1183,22 @@ body[data-theme="light"] ::-webkit-scrollbar-thumb {
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
 }
 
+.dialog-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 2px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.dialog-check input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+}
+
 .marquee {
   position: fixed;
   z-index: 60;

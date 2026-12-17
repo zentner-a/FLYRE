@@ -138,6 +138,22 @@
       </div>
     </div>
 
+    <div class="overlay hidden" id="conflictOverlay">
+      <div class="dialog">
+        <div class="dialog-title" id="conflictTitle">Файл уже существует</div>
+        <div class="dialog-text" id="conflictText"></div>
+        <label class="dialog-check hidden" id="conflictApplyAllWrap">
+          <input type="checkbox" id="conflictApplyAll" />
+          <span>Применить ко всем оставшимся конфликтам</span>
+        </label>
+        <div class="dialog-actions">
+          <button class="btn ghost" id="conflictCancel">Отмена</button>
+          <button class="btn ghost" id="conflictSkip">Пропустить</button>
+          <button class="btn danger" id="conflictReplace">Заменить</button>
+        </div>
+      </div>
+    </div>
+
     <div class="toast hidden" id="toast"></div>
 
     <script src="app.js"></script>

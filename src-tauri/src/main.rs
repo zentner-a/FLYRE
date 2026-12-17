@@ -81,6 +81,15 @@ struct Listing {
 }
 
 #[derive(Serialize)]
+struct ConflictInfo {
+    source: String,
+    target: String,
+    name: String,
+    is_dir: bool,
+    target_is_dir: bool,
+}
+
+#[derive(Serialize)]
 struct ListError {
     code: String,
     message: String,
@@ -1329,6 +1338,7 @@ fn apply_undo(action: UndoAction) -> Result<(), String> {
                     &[to.clone()],
                     &parent,
                     true,
+                    &[],
                     &mut |_| {},
                     &|| false,
                     &mut Vec::new(),
@@ -1481,6 +1491,7 @@ async fn copy_paths(
     paths: Vec<String>,
     dest: String,
     cut: bool,
+    replace: Vec<String>,
 ) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || {
         CANCEL_COPY.store(false, Ordering::SeqCst);
@@ -1497,7 +1508,7 @@ async fn copy_paths(
             }
         };
         let mut journal: Vec<UndoAction> = Vec::new();
-        let result = copy_items_progress(&paths, &dest, cut, &mut on, &cancel, &mut journal);
+        let result = copy_items_progress(&paths, &dest, cut, &replace, &mut on, &cancel, &mut journal);
         match result {
             Ok(count) => {
                 let _ = app.emit("flyre://copy-progress", (total.max(done), total.max(done)));
@@ -1513,6 +1524,73 @@ async fn copy_paths(
 }
 
 #[tauri::command]
+async fn find_conflicts(paths: Vec<String>, dest: String) -> Result<Vec<ConflictInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || collect_conflicts(&paths, &dest))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn normalize_path_key(path: &str) -> String {
+    trim_path(path).replace('/', "\\").to_lowercase()
+}
+
+fn is_same_path(a: &str, b: &str) -> bool {
+    normalize_path_key(a) == normalize_path_key(b)
+}
+
+fn remove_existing(path: &Path) -> Result<(), String> {
+    let result = if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    };
+    result.map_err(|e| format!("Не удалось заменить «{}»: {e}", path.display()))
+}
+
+fn collect_conflicts(paths: &[String], dest: &str) -> Result<Vec<ConflictInfo>, String> {
+    let dest_dir = PathBuf::from(trim_path(dest));
+    if !dest_dir.is_dir() {
+        return Err("Папка назначения недоступна".into());
+    }
+    let mut conflicts = Vec::new();
+    let mut seen_targets: Vec<String> = Vec::new();
+    for src_str in paths {
+        let src = PathBuf::from(src_str);
+        if !src.exists() {
+            continue;
+        }
+        let name = match src.file_name() {
+            Some(n) => n.to_os_string(),
+            None => continue,
+        };
+        let target = dest_dir.join(&name);
+        let target_str = target.to_string_lossy().to_string();
+        if is_same_path(src_str, &target_str) {
+            continue;
+        }
+        let target_exists = target.symlink_metadata().is_ok();
+        let duplicate_in_batch = seen_targets.iter().any(|t| is_same_path(t, &target_str));
+        if target_exists || duplicate_in_batch {
+            let is_dir = fs::symlink_metadata(&src)
+                .map(|m| m.is_dir())
+                .unwrap_or(false);
+            let target_is_dir = fs::symlink_metadata(&target)
+                .map(|m| m.is_dir())
+                .unwrap_or(false);
+            conflicts.push(ConflictInfo {
+                source: src_str.clone(),
+                target: target_str.clone(),
+                name: name.to_string_lossy().to_string(),
+                is_dir,
+                target_is_dir,
+            });
+        }
+        seen_targets.push(target_str);
+    }
+    Ok(conflicts)
+}
+
+#[tauri::command]
 fn cancel_copy() {
     CANCEL_COPY.store(true, Ordering::SeqCst);
 }
@@ -1521,6 +1599,7 @@ fn copy_items_progress(
     paths: &[String],
     dest: &str,
     cut: bool,
+    replace: &[String],
     on: &mut dyn FnMut(u64),
     cancel: &dyn Fn() -> bool,
     journal: &mut Vec<UndoAction>,
@@ -1545,7 +1624,23 @@ fn copy_items_progress(
             Some(n) => n.to_os_string(),
             None => continue,
         };
-        let target = join_unique(&dest_dir, &name);
+        let target_default = dest_dir.join(&name);
+        let same_place = is_same_path(src_str, &target_default.to_string_lossy());
+        if same_place && cut {
+            continue;
+        }
+        let target = if same_place {
+            join_unique(&dest_dir, &name)
+        } else {
+            if target_default.symlink_metadata().is_ok() {
+                let allowed = replace.iter().any(|p| is_same_path(p, src_str));
+                if !allowed {
+                    continue;
+                }
+                remove_existing(&target_default)?;
+            }
+            target_default
+        };
         let result = if cut {
             fs::rename(&src, &target).or_else(|_| {
                 copy_recursive_progress(&src, &target, on, cancel)?;
@@ -1584,7 +1679,17 @@ fn copy_items_progress(
 
 #[cfg(test)]
 fn copy_items(paths: &[String], dest: &str, cut: bool) -> Result<usize, String> {
-    copy_items_progress(paths, dest, cut, &mut |_| {}, &|| false, &mut Vec::new())
+    copy_items_progress(paths, dest, cut, &[], &mut |_| {}, &|| false, &mut Vec::new())
+}
+
+#[cfg(test)]
+fn copy_items_replace(
+    paths: &[String],
+    dest: &str,
+    cut: bool,
+    replace: &[String],
+) -> Result<usize, String> {
+    copy_items_progress(paths, dest, cut, replace, &mut |_| {}, &|| false, &mut Vec::new())
 }
 
 #[tauri::command]
@@ -2196,6 +2301,7 @@ fn main() {
             start_drag,
             reveal_path,
             copy_paths,
+            find_conflicts,
             delete_paths,
             rename_path,
             create_dir,
@@ -2267,6 +2373,162 @@ mod tests {
         assert_ne!(a, b);
         assert!(dir.join("Новый файл.txt").exists());
         assert!(dir.join("Новый файл (2).txt").exists());
+    }
+
+    #[test]
+    fn detects_conflict_and_skips_or_replaces_file() {
+        let dir = sandbox();
+        let src_dir = dir.join("src");
+        let dst_dir = dir.join("dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let src = src_dir.join("same.txt");
+        let dst = dst_dir.join("same.txt");
+        fs::write(&src, "new").unwrap();
+        fs::write(&dst, "old").unwrap();
+        let src_path = src.to_string_lossy().to_string();
+        let dst_path = dst_dir.to_string_lossy().to_string();
+
+        let conflicts = collect_conflicts(&[src_path.clone()], &dst_path).unwrap();
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].name, "same.txt");
+        assert_eq!(conflicts[0].source, src_path);
+        assert!(!conflicts[0].is_dir);
+        assert!(!conflicts[0].target_is_dir);
+
+        let copied = copy_items_replace(&[src_path.clone()], &dst_path, false, &[]).unwrap();
+        assert_eq!(copied, 0);
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "old");
+        assert_eq!(fs::read_to_string(&src).unwrap(), "new");
+
+        let copied =
+            copy_items_replace(&[src_path.clone()], &dst_path, false, &[src_path.clone()]).unwrap();
+        assert_eq!(copied, 1);
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "new");
+        assert!(src.exists());
+    }
+
+    #[test]
+    fn moving_conflict_respects_skip_and_replace() {
+        let dir = sandbox();
+        let src_dir = dir.join("src-move");
+        let dst_dir = dir.join("dst-move");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let src = src_dir.join("report.txt");
+        let dst = dst_dir.join("report.txt");
+        fs::write(&src, "fresh").unwrap();
+        fs::write(&dst, "old").unwrap();
+        let src_path = src.to_string_lossy().to_string();
+        let dst_path = dst_dir.to_string_lossy().to_string();
+
+        let moved = copy_items_replace(&[src_path.clone()], &dst_path, true, &[]).unwrap();
+        assert_eq!(moved, 0);
+        assert!(src.exists());
+        assert_eq!(fs::read_to_string(&src).unwrap(), "fresh");
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "old");
+
+        let moved =
+            copy_items_replace(&[src_path.clone()], &dst_path, true, &[src_path.clone()]).unwrap();
+        assert_eq!(moved, 1);
+        assert!(!src.exists());
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "fresh");
+    }
+
+    #[test]
+    fn moving_into_same_folder_is_noop() {
+        let dir = sandbox();
+        let file = dir.join("stay.txt");
+        fs::write(&file, "keep").unwrap();
+        let path = file.to_string_lossy().to_string();
+
+        assert!(collect_conflicts(&[path.clone()], dir.to_str().unwrap()).unwrap().is_empty());
+        let moved = copy_items(&[path.clone()], dir.to_str().unwrap(), true).unwrap();
+        assert_eq!(moved, 0);
+        assert!(file.exists());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "keep");
+        assert!(!dir.join("stay (2).txt").exists());
+    }
+
+    #[test]
+    fn detects_and_replaces_directory_conflict() {
+        let dir = sandbox();
+        let src_dir = dir.join("src-dir");
+        let dst_dir = dir.join("dst-dir");
+        let src_pkg = src_dir.join("pkg");
+        let dst_pkg = dst_dir.join("pkg");
+        fs::create_dir_all(src_pkg.join("nested")).unwrap();
+        fs::create_dir_all(&dst_pkg).unwrap();
+        fs::write(src_pkg.join("nested").join("new.txt"), "new").unwrap();
+        fs::write(dst_pkg.join("old.txt"), "old").unwrap();
+        let src_path = src_pkg.to_string_lossy().to_string();
+        let dst_path = dst_dir.to_string_lossy().to_string();
+
+        let conflicts = collect_conflicts(&[src_path.clone()], &dst_path).unwrap();
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].name, "pkg");
+        assert!(conflicts[0].is_dir);
+        assert!(conflicts[0].target_is_dir);
+
+        let copied = copy_items_replace(&[src_path.clone()], &dst_path, false, &[]).unwrap();
+        assert_eq!(copied, 0);
+        assert!(dst_pkg.join("old.txt").exists());
+        assert!(!dst_pkg.join("nested").exists());
+
+        let copied =
+            copy_items_replace(&[src_path.clone()], &dst_path, false, &[src_path.clone()]).unwrap();
+        assert_eq!(copied, 1);
+        assert!(!dst_pkg.join("old.txt").exists());
+        assert_eq!(
+            fs::read_to_string(dst_pkg.join("nested").join("new.txt")).unwrap(),
+            "new"
+        );
+        assert!(src_pkg.join("nested").join("new.txt").exists());
+    }
+
+    #[test]
+    fn detects_duplicate_names_inside_batch() {
+        let dir = sandbox();
+        let first_dir = dir.join("first");
+        let second_dir = dir.join("second");
+        let dst_dir = dir.join("batch-dst");
+        fs::create_dir_all(&first_dir).unwrap();
+        fs::create_dir_all(&second_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let first = first_dir.join("dup.txt");
+        let second = second_dir.join("dup.txt");
+        fs::write(&first, "one").unwrap();
+        fs::write(&second, "two").unwrap();
+        let first_path = first.to_string_lossy().to_string();
+        let second_path = second.to_string_lossy().to_string();
+        let dst_path = dst_dir.to_string_lossy().to_string();
+
+        let conflicts = collect_conflicts(&[first_path.clone(), second_path.clone()], &dst_path)
+            .unwrap();
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].source, second_path);
+
+        let copied = copy_items_replace(
+            &[first_path.clone(), second_path.clone()],
+            &dst_path,
+            false,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(copied, 1);
+        assert_eq!(fs::read_to_string(dst_dir.join("dup.txt")).unwrap(), "one");
+
+        let dst_dir2 = dir.join("batch-dst-2");
+        fs::create_dir_all(&dst_dir2).unwrap();
+        let copied = copy_items_replace(
+            &[first_path, second_path.clone()],
+            dst_dir2.to_str().unwrap(),
+            false,
+            &[second_path],
+        )
+        .unwrap();
+        assert_eq!(copied, 2);
+        assert_eq!(fs::read_to_string(dst_dir2.join("dup.txt")).unwrap(), "two");
     }
 
     #[test]
@@ -2401,6 +2663,7 @@ mod tests {
             &[src_dir.join("big.bin").to_string_lossy().to_string()],
             dst_dir.to_str().unwrap(),
             false,
+            &[],
             &mut on,
             &|| false,
             &mut Vec::new(),
@@ -2425,6 +2688,7 @@ mod tests {
             &[src_dir.join("big.bin").to_string_lossy().to_string()],
             dst_dir.to_str().unwrap(),
             false,
+            &[],
             &mut |_| {},
             &|| true,
             &mut Vec::new(),
