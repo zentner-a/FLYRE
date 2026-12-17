@@ -6,13 +6,15 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use base64::Engine as _;
 use serde::Serialize;
 use tauri::Emitter;
-use windows_sys::Win32::Foundation::{CloseHandle, HGLOBAL, POINT, HANDLE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HANDLE, HGLOBAL, INVALID_HANDLE_VALUE, POINT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
@@ -21,14 +23,21 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    CreateFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    ReadDirectoryChangesW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY,
+    FILE_NOTIFY_CHANGE_CREATION, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
+    FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING,
 };
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
     SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, GetCurrentProcess, OpenProcessToken, ResetEvent, WaitForSingleObject,
+};
 use windows_sys::Win32::System::Com::{
     CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, DATADIR_GET,
     FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
@@ -1263,6 +1272,7 @@ enum UndoAction {
     Move { from: String, to: String },
     Copy { created: String },
     CreateDir { path: String },
+    CreateFile { path: String },
 }
 
 impl UndoAction {
@@ -1272,6 +1282,7 @@ impl UndoAction {
             UndoAction::Move { .. } => "перемещение",
             UndoAction::Copy { .. } => "копирование",
             UndoAction::CreateDir { .. } => "создание папки",
+            UndoAction::CreateFile { .. } => "создание файла",
         }
     }
 }
@@ -1343,6 +1354,12 @@ fn apply_undo(action: UndoAction) -> Result<(), String> {
                 if Path::new(&path).exists() {
                     delete_items(&[path])?;
                 }
+            }
+        }
+        UndoAction::CreateFile { path } => {
+            if Path::new(&path).exists() {
+                fs::remove_file(&path)
+                    .map_err(|e| format!("Не удалось отменить создание файла: {e}"))?;
             }
         }
     }
@@ -1674,6 +1691,33 @@ fn make_dir(parent: &str) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn create_file(parent: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let created = make_file(&parent)?;
+        push_undo(vec![UndoAction::CreateFile {
+            path: created.clone(),
+        }]);
+        Ok(created)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn make_file(parent: &str) -> Result<String, String> {
+    let base = PathBuf::from(trim_path(parent));
+    if !base.is_dir() {
+        return Err("Папка недоступна".into());
+    }
+    let target = join_unique(&base, OsStr::new("Новый файл.txt"));
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(|e| format!("Не удалось создать файл: {e}"))?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 async fn dir_usage(path: String) -> Result<(u64, u64), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let p = PathBuf::from(trim_path(&path));
@@ -1857,6 +1901,102 @@ fn open_new_window(path: Option<String>) -> Result<(), String> {
     }
     command.spawn().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+static WATCH_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+struct WinHandle(HANDLE);
+unsafe impl Send for WinHandle {}
+
+#[tauri::command]
+fn watch_dir(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let generation = WATCH_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let path = trim_path(&path).to_string();
+    let wide: Vec<u16> = OsStr::new(&path).encode_wide().chain(Some(0)).collect();
+
+    unsafe {
+        let handle = CreateFileW(
+            wide.as_ptr(),
+            FILE_LIST_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+            std::ptr::null_mut(),
+        );
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            return Err("Папка недоступна для слежения".into());
+        }
+        let event = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
+        if event.is_null() {
+            CloseHandle(handle);
+            return Err("Не удалось создать событие слежения".into());
+        }
+        let handle = WinHandle(handle);
+        let event = WinHandle(event);
+        std::thread::spawn(move || watch_loop(app, handle, event, generation));
+    }
+    Ok(())
+}
+
+fn watch_loop(app: tauri::AppHandle, handle: WinHandle, event: WinHandle, generation: u64) {
+    let handle = handle.0;
+    let event = event.0;
+    let filter = FILE_NOTIFY_CHANGE_FILE_NAME
+        | FILE_NOTIFY_CHANGE_DIR_NAME
+        | FILE_NOTIFY_CHANGE_LAST_WRITE
+        | FILE_NOTIFY_CHANGE_SIZE
+        | FILE_NOTIFY_CHANGE_CREATION;
+    let mut buffer = vec![0u64; 8192];
+
+    unsafe {
+        'outer: loop {
+            if WATCH_GENERATION.load(Ordering::SeqCst) != generation {
+                break;
+            }
+            let mut overlapped: OVERLAPPED = std::mem::zeroed();
+            overlapped.hEvent = event;
+            let mut ignored = 0u32;
+            let started = ReadDirectoryChangesW(
+                handle,
+                buffer.as_mut_ptr() as *mut c_void,
+                (buffer.len() * std::mem::size_of::<u64>()) as u32,
+                0,
+                filter,
+                &mut ignored,
+                &mut overlapped,
+                None,
+            );
+            if started == 0 {
+                break;
+            }
+
+            let changed = loop {
+                if WATCH_GENERATION.load(Ordering::SeqCst) != generation {
+                    CancelIoEx(handle, &overlapped);
+                    let mut done = 0u32;
+                    GetOverlappedResult(handle, &overlapped, &mut done, 1);
+                    break 'outer;
+                }
+                let wait = WaitForSingleObject(event, 150);
+                if wait == WAIT_OBJECT_0 {
+                    let mut done = 0u32;
+                    let ok = GetOverlappedResult(handle, &overlapped, &mut done, 0) != 0;
+                    ResetEvent(event);
+                    break if ok { done > 0 } else { true };
+                }
+                if wait != WAIT_TIMEOUT {
+                    break 'outer;
+                }
+            };
+
+            if changed {
+                let _ = app.emit("flyre://fs-change", ());
+            }
+        }
+        CloseHandle(handle);
+        CloseHandle(event);
+    }
 }
 
 #[tauri::command]
@@ -2059,6 +2199,7 @@ fn main() {
             delete_paths,
             rename_path,
             create_dir,
+            create_file,
             dir_usage,
             folder_stat,
             search_dir,
@@ -2073,7 +2214,8 @@ fn main() {
             is_default_manager,
             set_default_manager,
             startup_path,
-            open_new_window
+            open_new_window,
+            watch_dir
         ])
         .run(tauri::generate_context!())
         .expect("error while running Flyre");
@@ -2114,6 +2256,17 @@ mod tests {
         copy_items(&[src.to_string_lossy().to_string()], dir.to_str().unwrap(), false).unwrap();
         assert!(dir.join("a (3).txt").exists());
         assert_eq!(fs::read_to_string(dir.join("a (2).txt")).unwrap(), "hello");
+    }
+
+    #[test]
+    fn creates_unique_files() {
+        let dir = sandbox();
+        let a = make_file(dir.to_str().unwrap()).unwrap();
+        assert!(Path::new(&a).is_file());
+        let b = make_file(dir.to_str().unwrap()).unwrap();
+        assert_ne!(a, b);
+        assert!(dir.join("Новый файл.txt").exists());
+        assert!(dir.join("Новый файл (2).txt").exists());
     }
 
     #[test]
@@ -2394,6 +2547,14 @@ mod tests {
         })
         .unwrap();
         assert!(!created_dir.exists());
+
+        let created_file = make_file(dir.to_str().unwrap()).unwrap();
+        assert!(Path::new(&created_file).is_file());
+        apply_undo(UndoAction::CreateFile {
+            path: created_file.clone(),
+        })
+        .unwrap();
+        assert!(!Path::new(&created_file).exists());
     }
 
     #[test]

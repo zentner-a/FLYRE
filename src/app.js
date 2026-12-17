@@ -85,7 +85,9 @@ const state = {
 };
 
 let pointerDrag = null;
+let marquee = null;
 let searchTimer = null;
+let fsRefreshTimer = null;
 
 const el = {
   sidebar: document.getElementById("sidebar"),
@@ -110,6 +112,7 @@ const el = {
   statusDisk: document.getElementById("statusDisk"),
   statusAdmin: document.getElementById("statusAdmin"),
   menu: document.getElementById("menu"),
+  marquee: document.getElementById("marquee"),
   overlay: document.getElementById("overlay"),
   settingsOverlay: document.getElementById("settingsOverlay"),
   setHidden: document.getElementById("setHidden"),
@@ -599,7 +602,7 @@ function renderList() {
   updateStatus();
 }
 
-function applySelection() {
+function applySelection(light = false) {
   const cutSet =
     state.clipboard && state.clipboard.mode === "cut" ? new Set(state.clipboard.paths) : null;
   [...el.list.querySelectorAll(".row")].forEach((row) => {
@@ -607,7 +610,7 @@ function applySelection() {
     row.classList.toggle("cut", !!cutSet && cutSet.has(row.dataset.path));
   });
   updateStatus();
-  updatePreview();
+  if (!light) updatePreview();
 }
 
 /* ---------- предпросмотр ---------- */
@@ -1149,9 +1152,27 @@ async function navigate(path, opts = {}) {
     updateDiskUsage();
     saveTabState();
     renderTabs();
+    watchCurrentDir();
   } catch (err) {
     handleListError(err);
   }
+}
+
+function watchCurrentDir() {
+  if (!state.path) return;
+  invoke("watch_dir", { path: state.path }).catch(() => {});
+}
+
+function onFsChange() {
+  clearTimeout(fsRefreshTimer);
+  fsRefreshTimer = setTimeout(() => {
+    if (!state.path) return;
+    if (document.querySelector(".rename-input") || marquee || (pointerDrag && pointerDrag.active)) {
+      onFsChange();
+      return;
+    }
+    refresh({ silent: true });
+  }, 200);
 }
 
 function handleListError(err) {
@@ -1602,6 +1623,24 @@ async function newFolder() {
   }
 }
 
+async function newFile() {
+  if (!state.path) return;
+  try {
+    const created = await invoke("create_file", { parent: state.path });
+    await refresh();
+    const entry = entryByPath(created);
+    if (entry) {
+      state.selected = new Set([created]);
+      state.lastIndex = visibleEntries().findIndex((x) => x.path === created);
+      applySelection();
+      const row = el.list.querySelector(`.row[data-path="${CSS.escape(created)}"]`);
+      startRename(entry, row);
+    }
+  } catch (e) {
+    toast(String(e));
+  }
+}
+
 async function copySelectedPaths() {
   const items = selectedEntries();
   if (!items.length) return;
@@ -1742,12 +1781,14 @@ function openContextMenu(x, y, entry) {
       menuItem("Удалить", "Del", () => deleteSelection()),
       menuItem("Копировать путь", "Ctrl+Shift+C", () => copySelectedPaths()),
       menuSep(),
-      menuItem("Создать папку", "Ctrl+Shift+N", () => newFolder())
+      menuItem("Создать папку", "Ctrl+Shift+N", () => newFolder()),
+      menuItem("Создать файл", "Ctrl+Alt+N", () => newFile())
     );
   } else {
     el.menu.append(
       menuItem("Вставить", "Ctrl+V", () => paste()),
       menuItem("Создать папку", "Ctrl+Shift+N", () => newFolder()),
+      menuItem("Создать файл", "Ctrl+Alt+N", () => newFile()),
       menuItem("Добавить текущую папку в быстрый доступ", "", () =>
         addQuickFolder(state.path)
       ),
@@ -1795,6 +1836,58 @@ function moveSelection(delta) {
 function selectAll() {
   state.selected = new Set(visibleEntries().map((e) => e.path));
   applySelection();
+}
+
+function startMarquee(e) {
+  const additive = e.ctrlKey || e.metaKey;
+  const base = additive ? new Set(state.selected) : new Set();
+  if (!additive) {
+    state.selected = new Set();
+    state.lastIndex = -1;
+    applySelection();
+  }
+  marquee = { startX: e.clientX, startY: e.clientY, base, started: false };
+}
+
+function updateMarquee(e) {
+  if (!marquee) return;
+  const dx = e.clientX - marquee.startX;
+  const dy = e.clientY - marquee.startY;
+  if (!marquee.started) {
+    if (Math.hypot(dx, dy) < 5) return;
+    marquee.started = true;
+    el.marquee.classList.remove("hidden");
+  }
+  const x1 = Math.min(marquee.startX, e.clientX);
+  const y1 = Math.min(marquee.startY, e.clientY);
+  const x2 = Math.max(marquee.startX, e.clientX);
+  const y2 = Math.max(marquee.startY, e.clientY);
+  el.marquee.style.left = `${x1}px`;
+  el.marquee.style.top = `${y1}px`;
+  el.marquee.style.width = `${x2 - x1}px`;
+  el.marquee.style.height = `${y2 - y1}px`;
+
+  const next = new Set(marquee.base);
+  for (const row of el.list.querySelectorAll(".row")) {
+    const r = row.getBoundingClientRect();
+    if (r.left < x2 && r.right > x1 && r.top < y2 && r.bottom > y1) {
+      next.add(row.dataset.path);
+    }
+  }
+  if (next.size === state.selected.size && [...next].every((p) => state.selected.has(p))) return;
+  state.selected = next;
+  applySelection(true);
+}
+
+function endMarquee() {
+  if (!marquee) return;
+  const started = marquee.started;
+  marquee = null;
+  el.marquee.classList.add("hidden");
+  if (started) {
+    state.lastIndex = -1;
+    updatePreview();
+  }
 }
 
 /* ---------- events ---------- */
@@ -1900,18 +1993,32 @@ el.listHead.addEventListener("click", (e) => {
 });
 
 el.list.addEventListener("mousedown", (e) => {
-  if (e.target === el.list || e.target.classList.contains("empty")) {
-    state.selected = new Set();
-    state.lastIndex = -1;
-    applySelection();
-  }
   if (e.button !== 0) return;
   const row = e.target.closest(".row");
-  if (!row) return;
-  pointerDrag = { startX: e.clientX, startY: e.clientY, active: false };
+  if (row) {
+    pointerDrag = { startX: e.clientX, startY: e.clientY, active: false };
+    return;
+  }
+  const rect = el.list.getBoundingClientRect();
+  if (
+    e.clientX >= rect.left + el.list.clientWidth ||
+    e.clientY >= rect.top + el.list.clientHeight
+  ) {
+    return;
+  }
+  if (e.target === el.list || e.target.classList.contains("empty") || e.target.closest(".empty")) {
+    startMarquee(e);
+  }
 });
 
 document.addEventListener("mousemove", (e) => {
+  if (marquee) {
+    if (e.buttons === 0) {
+      endMarquee();
+    } else {
+      updateMarquee(e);
+    }
+  }
   if (!pointerDrag) return;
   if (e.buttons === 0) {
     pointerDrag = null;
@@ -1949,6 +2056,11 @@ document.addEventListener("mousemove", (e) => {
 });
 
 document.addEventListener("mouseup", async (e) => {
+  if (marquee) {
+    updateMarquee(e);
+    endMarquee();
+    return;
+  }
   if (!pointerDrag) return;
   const drag = pointerDrag;
   pointerDrag = null;
@@ -1985,6 +2097,11 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (!el.menu.classList.contains("hidden")) {
       closeMenu();
+      return;
+    }
+    if (marquee) {
+      marquee = null;
+      el.marquee.classList.add("hidden");
       return;
     }
     if (pointerDrag && pointerDrag.active) {
@@ -2072,6 +2189,9 @@ document.addEventListener("keydown", (e) => {
   } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "n") {
     e.preventDefault();
     newFolder();
+  } else if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "n") {
+    e.preventDefault();
+    newFile();
   } else if (e.ctrlKey && e.key.toLowerCase() === "h") {
     e.preventDefault();
     state.showHidden = !state.showHidden;
@@ -2152,6 +2272,9 @@ async function init() {
         const [done, total] = event.payload || [];
         setProgress(done || 0, total || 0);
       })
+      .catch(() => {});
+    eventApi
+      .listen("flyre://fs-change", () => onFsChange())
       .catch(() => {});
   }
 
